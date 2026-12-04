@@ -12,6 +12,7 @@ import email
 import imaplib
 import os
 import re
+import ssl
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -60,7 +61,9 @@ def _timeout() -> float:
 
 
 def _connect(a: Account) -> imaplib.IMAP4_SSL:
-    m = imaplib.IMAP4_SSL(a.imap_host, a.imap_port, timeout=_timeout())
+    m = imaplib.IMAP4_SSL(a.imap_host, a.imap_port,
+                          ssl_context=ssl.create_default_context(),
+                          timeout=_timeout())
     try:
         m.login(a.user, a.password)
     except Exception:
@@ -804,34 +807,47 @@ def _raise_copy_failure(verb: str, status, resp, destination: str, account: str)
     raise RuntimeError(f"IMAP {verb} failed: {status} {detail}")
 
 
-def _expunge_uid(m: imaplib.IMAP4_SSL, uid: str) -> None:
-    """UID EXPUNGE (UIDPLUS) removes only this message; plain EXPUNGE is the
-    fallback for servers without UIDPLUS."""
-    try:
-        status, _ = m.uid("EXPUNGE", uid)
-        if status == "OK":
-            return
-    except imaplib.IMAP4.error:
-        pass
-    m.expunge()
+def _capabilities(m: imaplib.IMAP4_SSL) -> set[str]:
+    # imaplib's cached capabilities come from before authentication.
+    status, resp = m.capability()
+    if status != "OK":
+        raise RuntimeError(f"IMAP CAPABILITY failed: {status} {_detail(resp)}")
+    return set(_detail(resp).upper().split())
+
+
+def _require_uidplus(capabilities: set[str]) -> None:
+    if "UIDPLUS" not in capabilities:
+        raise ToolError(
+            "IMAP server does not advertise UIDPLUS; no messages were changed",
+            code="uidplus_required",
+        )
+
+
+def _remove_uid(m: imaplib.IMAP4_SSL, uid: str) -> None:
+    """Remove only this UID, after the caller has checked UIDPLUS."""
+    for command, args in (
+        ("STORE", ("+FLAGS.SILENT", "(\\Deleted)")),
+        ("EXPUNGE", ()),
+    ):
+        status, resp = m.uid(command, uid, *args)
+        if status != "OK":
+            raise RuntimeError(f"IMAP UID {command} failed: {status} {_detail(resp)}")
 
 
 def _move_uid(m: imaplib.IMAP4_SSL, uid: str, destination: str, account: str) -> tuple[str, str | None]:
     """Move one message (folder already selected). Returns (method, new_uid)."""
-    try:
+    capabilities = _capabilities(m)
+    if "MOVE" in capabilities:
         status, resp = m.uid("MOVE", uid, _folder_arg(destination))
-    except imaplib.IMAP4.error:  # server lacks MOVE (RFC 6851)
-        status, resp = None, None
-    if status == "OK":
+        if status != "OK":
+            _raise_copy_failure("MOVE", status, resp, destination, account)
         return "MOVE", _copyuid(m)
-    if status == "NO" and "TRYCREATE" in _detail(resp).upper():
-        raise FolderNotFound(destination, account)
+    _require_uidplus(capabilities)
     status, resp = m.uid("COPY", uid, _folder_arg(destination))
     if status != "OK":
         _raise_copy_failure("COPY", status, resp, destination, account)
     new_uid = _copyuid(m)
-    m.uid("STORE", uid, "+FLAGS.SILENT", "(\\Deleted)")
-    _expunge_uid(m, uid)
+    _remove_uid(m, uid)
     return "COPY+EXPUNGE", new_uid
 
 
@@ -849,7 +865,7 @@ def copy_message(a: Account, uid: str, source: str, destination: str) -> dict:
 
 
 def move_message(a: Account, uid: str, source: str, destination: str) -> dict:
-    """Prefer IMAP MOVE (RFC 6851); fall back to COPY+STORE+EXPUNGE."""
+    """Prefer IMAP MOVE; otherwise require UIDPLUS for UID-scoped cleanup."""
     uid = check_uid(uid)
     with _session(a) as m:
         _select(m, source, a.name)
@@ -886,8 +902,8 @@ def delete_message(a: Account, uid: str, folder: str = "INBOX",
                     "permanently_deleted": False, "moved_to": trash, "new_uid": new_uid}
         _select(m, folder, a.name)
         _require_message(m, uid, folder)
-        m.uid("STORE", uid, "+FLAGS.SILENT", "(\\Deleted)")
-        _expunge_uid(m, uid)
+        _require_uidplus(_capabilities(m))
+        _remove_uid(m, uid)
         return {"ok": True, "account": a.name, "uid": uid, "folder": folder,
                 "permanently_deleted": True, "moved_to": None, "new_uid": None}
 
