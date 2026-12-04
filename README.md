@@ -161,12 +161,16 @@ count; `read_email` lists them with `embedded: true`.
 | `save_draft`            | non-destructive                      | APPEND a draft to Drafts folder               |
 | `mark_read`/`mark_unread`| non-destructive, idempotent, openWorld | Toggle \\Seen flag                        |
 | `star_email`/`unstar_email`| non-destructive, idempotent, openWorld | Toggle \\Flagged flag                    |
-| `move_email`            | non-destructive                      | RFC 6851 MOVE (COPY+EXPUNGE fallback)         |
+| `move_email`            | non-destructive                      | Native MOVE, or COPY plus UID-scoped cleanup with UIDPLUS |
 | `copy_email`            | non-destructive                      | IMAP COPY                                     |
 | `delete_email`          | **destructive**                      | Soft-delete → Trash (or hard with `permanent=true`); never hard-deletes on its own |
 | `create_folder`         | non-destructive                      | IMAP CREATE + SUBSCRIBE                       |
 | `delete_folder`         | **destructive**, idempotent          | IMAP DELETE (must be empty)                   |
 | `rename_folder`         | non-destructive                      | IMAP RENAME                                   |
+
+Move-to-Trash uses the same path as a move. A move without native MOVE,
+or a permanent delete, requires UIDPLUS. If a move fails after copying, or
+the server disconnects during a mutation, check both folders before retrying.
 
 ### Example — send with attachment + Save-to-Sent
 
@@ -245,6 +249,9 @@ you have two shapes:
 The image runs in `MCP_AUTH_MODE=credentials`: every request carries the
 mailbox login, so there are no users to register and **no passwords stored
 on the server**. Each n8n credential is one mailbox.
+
+IMAP connections, including the credentials check, verify the server's
+certificate chain and hostname using the platform's default trust store.
 
 ```bash
 docker build -t cpanel-mail-mcp .
