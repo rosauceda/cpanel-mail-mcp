@@ -147,6 +147,14 @@ class FakeIMAP:
         self._untagged: dict[str, list] = {}
 
     # connection
+    def capability(self):
+        caps = ["IMAP4REV1"]
+        if self.s.supports_move:
+            caps.append("MOVE")
+        if self.s.uidplus:
+            caps.append("UIDPLUS")
+        return "OK", [" ".join(caps).encode()]
+
     def login(self, user, password):
         if self.s.passwords and self.s.passwords.get(user) != password:
             raise imaplib.IMAP4.error("b'[AUTHENTICATIONFAILED] Authentication failed.'")

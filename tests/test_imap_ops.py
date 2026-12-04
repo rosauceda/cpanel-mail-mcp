@@ -1,11 +1,14 @@
 """imap_ops against an in-memory IMAP server whose UIDs ≠ sequence numbers."""
+import imaplib
+import ssl
 from email.header import Header
+from unittest.mock import Mock
 
 import pytest
 
-from cpanel_mail_mcp import imap_ops
+from cpanel_mail_mcp import imap_ops, passthrough
 from cpanel_mail_mcp.accounts import Account
-from cpanel_mail_mcp.errors import FolderNotFound, InvalidUid, MessageNotFound, TrashNotFound
+from cpanel_mail_mcp.errors import FolderNotFound, InvalidUid, MessageNotFound, ToolError, TrashNotFound
 
 from .fake_imap import FakeIMAP, FakeServer
 
@@ -135,6 +138,123 @@ def test_move_fallback_expunges_only_that_message(monkeypatch):
     r = imap_ops.move_message(_acct(), "7", "INBOX", "INBOX.Archivo")
     assert r["method"] == "COPY+EXPUNGE"
     assert s.uids("INBOX") == [3, 15]  # UID EXPUNGE left UID 15 alone
+
+
+def _change_mail(action):
+    if action == "move":
+        return imap_ops.move_message(_acct(), "7", "INBOX", "Trash")
+    return imap_ops.delete_message(_acct(), "7", permanent=action == "permanent",
+                                   trash_folder="Trash")
+
+
+def _mock_mailbox(monkeypatch, *, move=False, uidplus=True):
+    server = FakeServer(supports_move=move, uidplus=uidplus)
+    _seed(server)
+    server.get("INBOX", 15).flags.add("\\Deleted")
+    server.add_folder("Trash")
+    connection = FakeIMAP(server)
+    connection.uid = Mock(wraps=connection.uid)
+    connection.expunge = Mock()
+    monkeypatch.setattr(imap_ops, "_connect", lambda a: connection)
+    return server, connection
+
+
+@pytest.mark.parametrize("action", ["move", "trash", "permanent"])
+def test_uidplus_required_before_mutating_mailbox(monkeypatch, action):
+    server, conn = _mock_mailbox(monkeypatch, uidplus=False)
+    with pytest.raises(ToolError, match="UIDPLUS") as err:
+        _change_mail(action)
+    assert err.value.code == "uidplus_required"
+    assert server.uids("INBOX") == [3, 7, 15]
+    assert server.get("INBOX", 7).flags == {"\\Seen"}
+    assert server.uids("Trash") == []
+    assert not any(call.args[0] in {"MOVE", "COPY", "STORE", "EXPUNGE"}
+                   for call in conn.uid.call_args_list)
+    conn.expunge.assert_not_called()
+
+
+@pytest.mark.parametrize("action", ["move", "trash"])
+def test_native_move_does_not_require_uidplus(monkeypatch, action):
+    server, conn = _mock_mailbox(monkeypatch, move=True, uidplus=False)
+    _change_mail(action)
+    assert server.uids("INBOX") == [3, 15]
+    assert server.get("INBOX", 15).flags == {"\\Deleted"}
+    assert len(server.uids("Trash")) == 1
+    assert [c.args[0] for c in conn.uid.call_args_list if c.args[0] != "SEARCH"] == ["MOVE"]
+    conn.expunge.assert_not_called()
+
+
+@pytest.mark.parametrize("action", ["move", "trash", "permanent"])
+def test_cleanup_keeps_unrelated_marked_uid(monkeypatch, action):
+    server, conn = _mock_mailbox(monkeypatch)
+    _change_mail(action)
+    assert server.uids("INBOX") == [3, 15]
+    assert server.get("INBOX", 15).flags == {"\\Deleted"}
+    assert len(server.uids("Trash")) == (action != "permanent")
+    assert conn.uid.call_args.args == ("EXPUNGE", "7")
+    conn.expunge.assert_not_called()
+
+
+@pytest.mark.parametrize(("command", "move", "action", "expected"), [
+    ("MOVE", True, "move", ["MOVE"]),
+    ("STORE", False, "trash", ["COPY", "STORE"]),
+    ("EXPUNGE", False, "permanent", ["STORE", "EXPUNGE"]),
+])
+@pytest.mark.parametrize("abort", [False, True])
+def test_mutation_failure_is_not_retried(monkeypatch, command, move, action, expected, abort):
+    _, conn = _mock_mailbox(monkeypatch, move=move)
+    failure = imaplib.IMAP4.abort("connection lost")
+
+    def respond(verb, *args):
+        if verb == command:
+            if abort:
+                raise failure
+            return "NO", [b"requested operation denied"]
+        return FakeIMAP.uid(conn, verb, *args)
+
+    conn.uid.side_effect = respond
+    if abort:
+        with pytest.raises(imaplib.IMAP4.abort) as err:
+            _change_mail(action)
+        assert err.value is failure
+    else:
+        with pytest.raises(RuntimeError, match="requested operation denied"):
+            _change_mail(action)
+    assert [c.args[0] for c in conn.uid.call_args_list if c.args[0] != "SEARCH"] == expected
+    conn.expunge.assert_not_called()
+
+
+@pytest.mark.parametrize("verify_only", [False, True])
+@pytest.mark.parametrize("verify_error", [None, "untrusted issuer", "hostname mismatch"])
+def test_imap_tls_verifies_before_login(monkeypatch, verify_only, verify_error):
+    account = _acct(imap_host="mail.example.test")
+    session = Mock()
+    failure = ssl.SSLCertVerificationError(1, verify_error) if verify_error else None
+
+    def connect(host, port, *, ssl_context, timeout):
+        assert (host, port) == (account.imap_host, account.imap_port)
+        assert ssl_context.verify_mode == ssl.CERT_REQUIRED
+        assert ssl_context.check_hostname is True
+        if failure:
+            raise failure
+        return session
+
+    constructor = Mock(side_effect=connect)
+    monkeypatch.setattr(imap_ops.imaplib, "IMAP4_SSL", constructor)
+    if not failure:
+        if verify_only:
+            passthrough._default_verify(account)
+            session.logout.assert_called_once()
+        else:
+            assert imap_ops._connect(account) is session
+        session.login.assert_called_once_with(account.user, account.password)
+    else:
+        with pytest.raises(passthrough.UpstreamUnavailable if verify_only
+                           else ssl.SSLCertVerificationError) as err:
+            (passthrough._default_verify if verify_only else imap_ops._connect)(account)
+        assert (err.value.__cause__ if verify_only else err.value) is failure
+        session.login.assert_not_called()
+    constructor.assert_called_once()
 
 
 def test_move_to_missing_folder_is_folder_not_found(server):
