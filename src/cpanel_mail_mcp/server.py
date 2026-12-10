@@ -691,7 +691,7 @@ async def move_email(
     destination_folder: Folder,
     account: AccountParam = None,
 ) -> MoveResult:
-    """Move a message between folders (RFC 6851 MOVE with COPY+EXPUNGE fallback).
+    """Move a message between folders (native MOVE; otherwise COPY + UID EXPUNGE, which needs UIDPLUS).
 
     The message gets a new UID in the destination (`new_uid` when known).
     """

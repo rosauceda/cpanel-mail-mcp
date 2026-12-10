@@ -1,6 +1,28 @@
 # Changelog
 
-## Unreleased
+## 0.7.3
+
+Security release. Upgrading is strongly recommended. Rebuild the Docker image
+and reinstall the Claude Desktop bundle: bundle 0.7.2 and earlier still have
+both problems below.
+
+### Security
+- **IMAP connections now verify the server's certificate and hostname.**
+  `imaplib` does not verify TLS by default, so until now an attacker on the
+  network path could impersonate the mail server and capture the mailbox
+  password at LOGIN. Every IMAP connection, including the credentials check
+  in HTTP credentials mode, now uses `ssl.create_default_context()` and fails
+  before LOGIN if the chain or hostname doesn't check out. SMTP already
+  verified. For a private CA, point `SSL_CERT_FILE` at a trusted bundle. (#2)
+- **Moving or deleting a message no longer expunges other messages.** When
+  `UID EXPUNGE` failed, the fallback was a plain `EXPUNGE`, which permanently
+  removes *every* message in the folder flagged `\Deleted`, including ones
+  another mail client had only marked. Now a move uses native `MOVE` when the
+  server advertises it; a copy-and-remove fallback or a permanent delete
+  requires UIDPLUS and removes only the requested UID. Without UIDPLUS the
+  tool fails with `uidplus_required` before touching the mailbox. A rejected
+  or interrupted operation is reported as an error instead of being retried
+  another way. (#1, #3)
 
 ### Fixed
 - **PDF and XML parts with no file name now count as attachments.** The SAT's

@@ -6,7 +6,7 @@
 services:
   cpanel-mail-mcp:
     build: .
-    image: cpanel-mail-mcp:0.7.1
+    image: cpanel-mail-mcp:0.7.3
     restart: unless-stopped
     environment:
       # Callers (n8n) send X-Email-User + X-Email-Password on every request.

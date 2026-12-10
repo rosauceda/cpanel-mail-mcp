@@ -1,6 +1,6 @@
 [project]
 name = "cpanel-mail-mcp"
-version = "0.7.1"
+version = "0.7.3"
 description = "MCP server for IMAP/SMTP email — 22 typed tools (read/send/reply/forward/move/flag/folder mgmt), multi-user, CF Access OIDC, DCR proxy, rate limits, send idempotency, ICS invites."
 readme = "README.md"
 requires-python = ">=3.10"
