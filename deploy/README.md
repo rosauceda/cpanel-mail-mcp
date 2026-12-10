@@ -163,7 +163,7 @@ claude mcp list | grep cpanel     # should show ✔ Connected
 ```bash
 cd /tmp   # the service user can't read root's home
 runuser -u cpanelmcp -- env HOME=/var/lib/cpanelmcp PATH=/var/lib/cpanelmcp/.local/bin:/usr/bin:/bin \
-  pipx install --force --pip-args='--no-cache-dir' 'cpanel-mail-mcp==0.7.1'
+  pipx install --force --pip-args='--no-cache-dir' 'cpanel-mail-mcp==0.7.3'
 systemctl restart cpanel-mail-mcp
 curl -sf http://127.0.0.1:8080/health   # -> ok
 ```
