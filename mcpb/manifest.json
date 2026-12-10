@@ -65,7 +65,7 @@
     "email": {
       "type": "string",
       "title": "Correo electronico",
-      "description": "Tu direccion completa, por ejemplo nombre@",
+      "description": "Tu direccion completa",
       "required": true
     },
     "password": {
@@ -78,7 +78,7 @@
     "mail_host": {
       "type": "string",
       "title": "Servidor de correo",
-      "description": "Deja el valor por defecto salvo que TI te indique otro.",
+      "description": "Introduce el servidor de correo proporcionado por tu proveedor.",
       "default": "",
       "required": true
     },
