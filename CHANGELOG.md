@@ -24,6 +24,8 @@ both problems below.
   or interrupted operation is reported as an error instead of being retried
   another way. (#1, #3)
 
+Both problems were reported and fixed by @iamtornado. Thank you!
+
 ### Fixed
 - **PDF and XML parts with no file name now count as attachments.** The SAT's
   free-invoicing mails (servicioselectronicos@sat.gob.mx) send the CFDI's XML
