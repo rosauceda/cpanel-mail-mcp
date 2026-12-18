@@ -172,6 +172,12 @@ Move-to-Trash uses the same path as a move. A move without native MOVE,
 or a permanent delete, requires UIDPLUS. If a move fails after copying, or
 the server disconnects during a mutation, check both folders before retrying.
 
+`delete_folder` asks the server how many messages the folder holds and
+refuses unless the answer is clearly zero. The check and the DELETE are two
+commands (IMAP has no "delete if empty"), so a message delivered into the
+folder between them is deleted with it: stop delivery to a filter target
+before deleting it.
+
 ### Example — send with attachment + Save-to-Sent
 
 ```json

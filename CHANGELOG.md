@@ -7,7 +7,11 @@
   DELETE removes every message in the folder with no copy in Trash, and the
   tool sent it whatever the folder held, although the docs said it had to be
   empty. It now checks with `STATUS (MESSAGES)` first and fails with
-  `folder_not_empty` until the messages are moved or deleted.
+  `folder_not_empty` until the messages are moved or deleted. Only the
+  reply's attribute list is read, in any letter case, so a folder named like
+  `MESSAGES 0` can't pass for empty; a reply it can't read fails with
+  `status_unreadable` and deletes nothing. IMAP has no "delete if empty", so
+  a message delivered between the check and the DELETE is still lost.
 - **The credentials-mode login cache no longer keeps passwords.** Each
   cached login held the mailbox `Account`, password included, and expired
   entries were only cleared once 10,000 had piled up, even with
@@ -23,6 +27,8 @@
   The date was checked after cutting the list to `limit`, so a message moved
   into the folder (new UID, older date) could take a slot, leave out valid
   messages and end pagination early. The date is now checked first.
+- `docker-compose.yml` passes `MCP_CREDENTIAL_CACHE_SECONDS` to the
+  container; before, setting it had no effect.
 - `send_email`, `reply_email`, `forward_email` and `send_invite` are no longer
   annotated `idempotentHint: true`: only a repeated `idempotency_key` keeps a
   retry from sending again.

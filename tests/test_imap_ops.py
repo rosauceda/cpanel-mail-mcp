@@ -464,9 +464,51 @@ def test_delete_folder_missing_is_folder_not_found(server):
         imap_ops.delete_folder(_acct(), "INBOX.Nope")
 
 
-def test_message_count_reads_the_count_not_the_folder_name():
+@pytest.mark.parametrize("data, expected", [
+    ([b'"INBOX.Old" (MESSAGES 7)'], 7),
+    ([b'"MESSAGES 0" (messages 7)'], 7),  # lowercase attribute, tricky name
+    ([b'"Foo (MESSAGES 0)" (Messages 5)'], 5),
+    ([(b"{10}", b"MESSAGES 0"), b" (messages 3)"], 3),  # name as a literal
+    ([b'"INBOX.Old" (UIDNEXT 9 MESSAGES 0)'], 0),
+])
+def test_message_count_reads_only_the_attribute_list(data, expected):
     m = Mock()
-    m.status.return_value = ("OK", [b'"MESSAGES 0" (MESSAGES 7)'])
-    assert imap_ops._message_count(m, "MESSAGES 0", "x") == 7
-    m.status.return_value = ("OK", [(b'{10}', b'MESSAGES 0'), b' (MESSAGES 3)'])
-    assert imap_ops._message_count(m, "MESSAGES 0", "x") == 3
+    m.status.return_value = ("OK", data)
+    assert imap_ops._message_count(m, "x", "x") == expected
+
+
+@pytest.mark.parametrize("data", [
+    [None],                                              # no STATUS reply
+    [b'"MESSAGES 0"'],                                   # no attribute list
+    [b'"MESSAGES 0" ()'],                                # empty attribute list
+    [b'"x" (MESSAGES 0 MESSAGES 4)'],                    # MESSAGES twice
+    [b'"x" (MESSAGES)'],                                 # no value
+    [b'"x" (MESSAGES many)'],                            # not a number
+    [b'"x" (MESSAGES 0)', b'"y" (MESSAGES 4)'],          # two replies
+])
+def test_message_count_rejects_ambiguous_replies(data):
+    m = Mock()
+    m.status.return_value = ("OK", data)
+    with pytest.raises(ToolError) as ei:
+        imap_ops._message_count(m, "x", "x")
+    assert ei.value.code == "status_unreadable"
+
+
+def test_delete_folder_keeps_mail_when_name_mimics_an_empty_count(server, monkeypatch):
+    server.add_folder("MESSAGES 0")
+    server.add("MESSAGES 0", _mail("keep me"), uid=4)
+    monkeypatch.setattr(FakeIMAP, "status",
+                        lambda self, mailbox, names: ("OK", [b'"MESSAGES 0" (messages 1)']))
+    with pytest.raises(ToolError) as ei:
+        imap_ops.delete_folder(_acct(), "MESSAGES 0")
+    assert ei.value.code == "folder_not_empty"
+    assert server.uids("MESSAGES 0") == [4]
+
+
+def test_delete_folder_with_an_unreadable_status_deletes_nothing(server, monkeypatch):
+    server.add_folder("INBOX.Old")
+    monkeypatch.setattr(FakeIMAP, "status", lambda self, mailbox, names: ("OK", [None]))
+    with pytest.raises(ToolError):
+        imap_ops.delete_folder(_acct(), "INBOX.Old")
+    assert "INBOX.Old" in server.folders
+    assert not any(c[0] == "DELETE" for c in server.commands)

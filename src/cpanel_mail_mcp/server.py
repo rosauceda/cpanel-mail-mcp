@@ -761,6 +761,10 @@ async def delete_folder(
     Fails with `folder_not_empty` while the folder still holds messages:
     IMAP DELETE would destroy them with no copy in Trash. Move or delete
     them first. Most servers also refuse a folder that has subfolders.
+
+    The emptiness check and the DELETE are separate steps, so a message
+    delivered into the folder in between is lost with it. Don't delete a
+    folder that still receives mail (e.g. a filter target).
     """
     a = _begin("read", account)
     return FolderMutationResult(**await _io(imap_ops.delete_folder, a, folder))

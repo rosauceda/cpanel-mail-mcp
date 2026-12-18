@@ -16,6 +16,8 @@ services:
       MCP_ALLOWED_EMAIL_DOMAINS: ${MCP_ALLOWED_EMAIL_DOMAINS:-}
       # Extra shared secret, sent as X-API-Key (recommended if exposed publicly).
       MCP_API_KEY: ${MCP_API_KEY:-}
+      # Seconds a verified login is remembered (0 = check every request).
+      MCP_CREDENTIAL_CACHE_SECONDS: ${MCP_CREDENTIAL_CACHE_SECONDS:-600}
       # IANA zone for send_invite times without an offset.
       MCP_DEFAULT_TIMEZONE: ${MCP_DEFAULT_TIMEZONE:-}
       # cPanel defaults; change if your server differs.

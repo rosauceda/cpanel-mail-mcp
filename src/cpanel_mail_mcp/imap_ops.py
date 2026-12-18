@@ -945,27 +945,51 @@ def create_folder(a: Account, folder: str) -> dict:
         return {"ok": True, "account": a.name, "folder": folder, "action": "create"}
 
 
+_STATUS_ATTS_RE = re.compile(rb"\(([^()]*)\)\s*$")
+
+
 def _message_count(m: imaplib.IMAP4_SSL, folder: str, account: str) -> int:
-    """MESSAGES from `STATUS folder (MESSAGES)`, without selecting it."""
+    """MESSAGES from `STATUS folder (MESSAGES)`, without selecting it.
+
+    Only the attribute list that ends the reply is read: the folder name
+    comes before it and may itself contain `MESSAGES 0`, quoted or as a
+    literal. Attribute names are case-insensitive (RFC 3501). Anything but
+    one reply with exactly one numeric MESSAGES is an error, so a reply this
+    can't read never passes for an empty folder.
+    """
     try:
         status, data = m.status(_folder_arg(folder), "(MESSAGES)")
     except imaplib.IMAP4.error:
         status, data = "BAD", []
     if status != "OK":
         raise FolderNotFound(folder, account)
-    text = b" ".join(
-        part for item in data or [] if item
-        for part in (item if isinstance(item, tuple) else (item,)) if isinstance(part, bytes)
-    )
-    counts = re.findall(rb"\bMESSAGES (\d+)", text)
-    if not counts:
-        raise RuntimeError(f"IMAP STATUS did not report MESSAGES: {_detail(data)}")
-    return int(counts[-1])  # the last one: the folder name could contain the word
+    # imaplib gives a reply as one bytes line, or as (prefix, literal) tuples
+    # and then a bytes trailer: each bytes item ends one reply.
+    replies = [x for x in data or [] if isinstance(x, bytes)]
+    match = _STATUS_ATTS_RE.search(replies[0]) if len(replies) == 1 else None
+    tokens = match.group(1).split() if match else []
+    counts = [v for k, v in zip(tokens[::2], tokens[1::2]) if k.upper() == b"MESSAGES"]
+    if len(tokens) % 2 or len(counts) != 1 or not counts[0].isdigit():
+        raise ToolError(
+            f"could not read how many messages folder {folder!r} has from the "
+            f"server's STATUS reply; nothing was deleted",
+            hint="Check the folder with list_recent; if it is empty, delete it "
+                 "from a mail client.",
+            code="status_unreadable",
+            context={"reply": _detail(data)},
+        )
+    return int(counts[0])
 
 
 def delete_folder(a: Account, folder: str) -> dict:
     """IMAP DELETE, only for an empty folder: DELETE also destroys every
-    message in it, with no copy in Trash."""
+    message in it, with no copy in Trash.
+
+    The check and the DELETE are two commands and IMAP has no "delete if
+    empty": a message delivered into the folder between them is deleted
+    with it. The window is one round trip, but a folder that receives mail
+    (a filter target) should have that delivery stopped first.
+    """
     with _session(a) as m:
         count = _message_count(m, folder, a.name)
         if count:
