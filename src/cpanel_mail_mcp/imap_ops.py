@@ -945,17 +945,64 @@ def create_folder(a: Account, folder: str) -> dict:
         return {"ok": True, "account": a.name, "folder": folder, "action": "create"}
 
 
-_STATUS_ATTS_RE = re.compile(rb"\(([^()]*)\)\s*$")
+# RFC 3501: mailbox-data =/ "STATUS" SP mailbox SP "(" [status-att-list] ")"
+# (imaplib strips the leading "STATUS "). The mailbox is a quoted string, an
+# atom, or a literal, which imaplib hands over as a ({n}, bytes) tuple.
+_ATT_LIST = rb" \(([^()]*)\)"
+_STATUS_LINE_RE = re.compile(
+    rb'(?:"((?:[^"\\\r\n]|\\["\\])*)"|([^\x00-\x20\x7f()"{%*\\]+))' + _ATT_LIST
+)
+_STATUS_TRAILER_RE = re.compile(_ATT_LIST)
+_LITERAL_PREFIX_RE = re.compile(rb"\{(\d+)\}")
+_STATUS_ATT_RE = re.compile(rb"[A-Za-z][A-Za-z0-9-]*")
+
+
+def _parse_status(data) -> tuple[bytes, dict[bytes, int]] | None:
+    """`(mailbox, {ATTRIBUTE: value})` from imaplib's STATUS data, or None
+    unless the data is exactly one well-formed reply: one mailbox, then one
+    attribute list of unique names, each with a number."""
+    items = [x for x in data or [] if x is not None]
+    if len(items) == 1 and isinstance(items[0], bytes):
+        match = _STATUS_LINE_RE.fullmatch(items[0])
+        if not match:
+            return None
+        quoted, atom, atts = match.groups()
+        name = re.sub(rb'\\(["\\])', rb"\1", quoted) if quoted is not None else atom
+    elif (len(items) == 2 and isinstance(items[0], tuple) and len(items[0]) == 2
+          and isinstance(items[1], bytes)):
+        (prefix, name), trailer = items
+        size = _LITERAL_PREFIX_RE.fullmatch(prefix) if isinstance(prefix, bytes) else None
+        match = _STATUS_TRAILER_RE.fullmatch(trailer)
+        if not (size and match and isinstance(name, bytes) and int(size.group(1)) == len(name)):
+            return None
+        atts = match.group(1)
+    else:
+        return None
+    tokens = atts.split()
+    if len(tokens) % 2:
+        return None
+    values: dict[bytes, int] = {}
+    for att, value in zip(tokens[::2], tokens[1::2]):
+        att = att.upper()
+        if not _STATUS_ATT_RE.fullmatch(att) or not value.isdigit() or att in values:
+            return None
+        values[att] = int(value)
+    return name, values
+
+
+def _same_mailbox(a: bytes, b: bytes) -> bool:
+    return a == b or a.upper() == b.upper() == b"INBOX"  # only INBOX ignores case
 
 
 def _message_count(m: imaplib.IMAP4_SSL, folder: str, account: str) -> int:
     """MESSAGES from `STATUS folder (MESSAGES)`, without selecting it.
 
-    Only the attribute list that ends the reply is read: the folder name
-    comes before it and may itself contain `MESSAGES 0`, quoted or as a
-    literal. Attribute names are case-insensitive (RFC 3501). Anything but
-    one reply with exactly one numeric MESSAGES is an error, so a reply this
-    can't read never passes for an empty folder.
+    The whole reply is checked before its count is trusted: exactly one
+    STATUS reply, well-formed, for the folder that was asked about, with one
+    numeric MESSAGES (attribute names are case-insensitive, RFC 3501). The
+    folder name can't pass for the count even if it reads `MESSAGES 0`.
+    Anything else is an error, so an odd reply never passes for an empty
+    folder.
     """
     try:
         status, data = m.status(_folder_arg(folder), "(MESSAGES)")
@@ -963,13 +1010,9 @@ def _message_count(m: imaplib.IMAP4_SSL, folder: str, account: str) -> int:
         status, data = "BAD", []
     if status != "OK":
         raise FolderNotFound(folder, account)
-    # imaplib gives a reply as one bytes line, or as (prefix, literal) tuples
-    # and then a bytes trailer: each bytes item ends one reply.
-    replies = [x for x in data or [] if isinstance(x, bytes)]
-    match = _STATUS_ATTS_RE.search(replies[0]) if len(replies) == 1 else None
-    tokens = match.group(1).split() if match else []
-    counts = [v for k, v in zip(tokens[::2], tokens[1::2]) if k.upper() == b"MESSAGES"]
-    if len(tokens) % 2 or len(counts) != 1 or not counts[0].isdigit():
+    parsed = _parse_status(data)
+    asked = utf7.encode(folder).replace("\r", "").replace("\n", "").encode()  # as _quote sends it
+    if parsed is None or not _same_mailbox(parsed[0], asked) or b"MESSAGES" not in parsed[1]:
         raise ToolError(
             f"could not read how many messages folder {folder!r} has from the "
             f"server's STATUS reply; nothing was deleted",
@@ -978,7 +1021,7 @@ def _message_count(m: imaplib.IMAP4_SSL, folder: str, account: str) -> int:
             code="status_unreadable",
             context={"reply": _detail(data)},
         )
-    return int(counts[0])
+    return parsed[1][b"MESSAGES"]
 
 
 def delete_folder(a: Account, folder: str) -> dict:

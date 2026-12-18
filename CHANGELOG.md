@@ -7,11 +7,14 @@
   DELETE removes every message in the folder with no copy in Trash, and the
   tool sent it whatever the folder held, although the docs said it had to be
   empty. It now checks with `STATUS (MESSAGES)` first and fails with
-  `folder_not_empty` until the messages are moved or deleted. Only the
-  reply's attribute list is read, in any letter case, so a folder named like
-  `MESSAGES 0` can't pass for empty; a reply it can't read fails with
-  `status_unreadable` and deletes nothing. IMAP has no "delete if empty", so
-  a message delivered between the check and the DELETE is still lost.
+  `folder_not_empty` until the messages are moved or deleted. The whole
+  STATUS reply is checked before its count is trusted: exactly one reply,
+  well-formed per RFC 3501, naming the folder that was asked about, with one
+  numeric `MESSAGES` in any letter case. A folder named like `MESSAGES 0`
+  can't pass for empty, and any other reply (another folder's count, two
+  attribute lists) fails with `status_unreadable` and deletes nothing. IMAP
+  has no "delete if empty", so a message delivered between the check and the
+  DELETE is still lost.
 - **The credentials-mode login cache no longer keeps passwords.** Each
   cached login held the mailbox `Account`, password included, and expired
   entries were only cleared once 10,000 had piled up, even with

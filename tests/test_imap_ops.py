@@ -464,34 +464,63 @@ def test_delete_folder_missing_is_folder_not_found(server):
         imap_ops.delete_folder(_acct(), "INBOX.Nope")
 
 
-@pytest.mark.parametrize("data, expected", [
-    ([b'"INBOX.Old" (MESSAGES 7)'], 7),
-    ([b'"MESSAGES 0" (messages 7)'], 7),  # lowercase attribute, tricky name
-    ([b'"Foo (MESSAGES 0)" (Messages 5)'], 5),
-    ([(b"{10}", b"MESSAGES 0"), b" (messages 3)"], 3),  # name as a literal
-    ([b'"INBOX.Old" (UIDNEXT 9 MESSAGES 0)'], 0),
+@pytest.mark.parametrize("folder, data, expected", [
+    ("INBOX.Old", [b'"INBOX.Old" (MESSAGES 7)'], 7),
+    ("INBOX.Old", [b"INBOX.Old (MESSAGES 7)"], 7),                   # atom name
+    ("MESSAGES 0", [b'"MESSAGES 0" (messages 7)'], 7),               # lowercase attribute
+    ("Foo (MESSAGES 0)", [b'"Foo (MESSAGES 0)" (Messages 5)'], 5),
+    ('Say "hi"', [b'"Say \\"hi\\"" (MESSAGES 2)'], 2),             # escaped quotes
+    ("MESSAGES 0", [(b"{10}", b"MESSAGES 0"), b" (messages 3)"], 3),  # name as a literal
+    ("INBOX.Old", [b'"INBOX.Old" (UIDNEXT 9 MESSAGES 0)'], 0),
+    ("INBOX", [b'"inbox" (MESSAGES 0)'], 0),                         # INBOX ignores case
+    ("Envíos", [b'"Env&AO0-os" (MESSAGES 1)'], 1),                   # modified UTF-7
 ])
-def test_message_count_reads_only_the_attribute_list(data, expected):
+def test_message_count_reads_a_well_formed_reply(folder, data, expected):
     m = Mock()
     m.status.return_value = ("OK", data)
-    assert imap_ops._message_count(m, "x", "x") == expected
+    assert imap_ops._message_count(m, folder, "x") == expected
 
 
 @pytest.mark.parametrize("data", [
-    [None],                                              # no STATUS reply
-    [b'"MESSAGES 0"'],                                   # no attribute list
-    [b'"MESSAGES 0" ()'],                                # empty attribute list
-    [b'"x" (MESSAGES 0 MESSAGES 4)'],                    # MESSAGES twice
-    [b'"x" (MESSAGES)'],                                 # no value
-    [b'"x" (MESSAGES many)'],                            # not a number
-    [b'"x" (MESSAGES 0)', b'"y" (MESSAGES 4)'],          # two replies
+    [None],                                                        # no STATUS reply
+    [b'"INBOX.Old"'],                                              # no attribute list
+    [b'"INBOX.Old" ()'],                                           # empty attribute list
+    [b'"INBOX.Old" (MESSAGES 0 MESSAGES 4)'],                      # MESSAGES twice
+    [b'"INBOX.Old" (messages 0 MESSAGES 4)'],                      # twice, mixed case
+    [b'"INBOX.Old" (MESSAGES)'],                                   # no value
+    [b'"INBOX.Old" (MESSAGES many)'],                              # not a number
+    [b'"INBOX.Old" (UIDNEXT 9)'],                                  # no MESSAGES
+    [b'"INBOX.Old" (MESSAGES 0)', b'"INBOX.Old" (MESSAGES 4)'],    # two replies
+    [b'"INBOX.Other" (MESSAGES 0)'],                               # another folder
+    [b'"inbox.old" (MESSAGES 0)'],                                 # only INBOX ignores case
+    [b'"INBOX.Old" (MESSAGES 4) (MESSAGES 0)'],                    # two attribute lists
+    [b'"INBOX.Old" (MESSAGES 0) junk'],                            # trailing junk
+    [b'"INBOX.Old"(MESSAGES 0)'],                                  # no SP before "("
+    [(b"{9}", b"INBOX.Old"), b" (MESSAGES 4) (MESSAGES 0)"],       # literal, two lists
+    [(b"{9}", b"INBOX.Oth"), b" (MESSAGES 0)"],                    # literal, another folder
+    [(b"{12}", b"INBOX.Old"), b" (MESSAGES 0)"],                   # literal size mismatch
+    [(b"{9}", b"INBOX.Old"), b" (MESSAGES 0)", b'"x" (MESSAGES 0)'],  # extra reply
 ])
-def test_message_count_rejects_ambiguous_replies(data):
+def test_message_count_rejects_odd_replies(data):
     m = Mock()
     m.status.return_value = ("OK", data)
     with pytest.raises(ToolError) as ei:
-        imap_ops._message_count(m, "x", "x")
+        imap_ops._message_count(m, "INBOX.Old", "x")
     assert ei.value.code == "status_unreadable"
+
+
+@pytest.mark.parametrize("reply", [
+    b'"INBOX.Other" (MESSAGES 0)',
+    b'"INBOX.Old" (MESSAGES 4) (MESSAGES 0)',
+])
+def test_delete_folder_keeps_mail_on_a_misleading_status(server, monkeypatch, reply):
+    server.add_folder("INBOX.Old")
+    server.add("INBOX.Old", _mail("keep me"), uid=4)
+    monkeypatch.setattr(FakeIMAP, "status", lambda self, mailbox, names: ("OK", [reply]))
+    with pytest.raises(ToolError):
+        imap_ops.delete_folder(_acct(), "INBOX.Old")
+    assert server.uids("INBOX.Old") == [4]
+    assert not any(c[0] == "DELETE" for c in server.commands)
 
 
 def test_delete_folder_keeps_mail_when_name_mimics_an_empty_count(server, monkeypatch):
