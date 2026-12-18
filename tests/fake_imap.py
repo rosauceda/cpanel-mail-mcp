@@ -200,8 +200,17 @@ class FakeIMAP:
         self.s.add_folder(_unquote(mailbox))
         return "OK", [b"Create completed."]
 
+    def status(self, mailbox, names):
+        name = _unquote(mailbox)
+        self._log("STATUS", name, names)
+        if name not in self.s.folders:
+            return "NO", [b"Mailbox doesn't exist"]
+        n = len(self.s.folders[name].messages)
+        return "OK", [f'"{name}" (MESSAGES {n})'.encode()]
+
     def delete(self, mailbox):
         name = _unquote(mailbox)
+        self._log("DELETE", name)
         if name not in self.s.folders:
             return "NO", [b"Mailbox doesn't exist"]
         del self.s.folders[name]

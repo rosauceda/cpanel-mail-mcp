@@ -12,8 +12,8 @@ from .fake_imap import FakeIMAP, FakeServer
 
 
 class FakeSMTP:
-    def __init__(self, sink: list, delay: float = 0.0) -> None:
-        self.sink, self.delay = sink, delay
+    def __init__(self, sink: list, delay: float = 0.0, refuse: dict | None = None) -> None:
+        self.sink, self.delay, self.refuse = sink, delay, refuse or {}
 
     def __enter__(self):
         return self
@@ -24,6 +24,7 @@ class FakeSMTP:
     def send_message(self, msg, to_addrs=None):
         time.sleep(self.delay)
         self.sink.append((msg, list(to_addrs or [])))
+        return {r: self.refuse[r] for r in to_addrs or [] if r in self.refuse}  # like smtplib
 
 
 @pytest.fixture
@@ -170,3 +171,35 @@ def test_path_attachments_blocked_in_remote_mode(env, tmp_path):
         assert sent == []
     finally:
         smtp_ops.configure_path_attachments(True, None)
+
+
+def test_partly_refused_send_reports_who_did_not_get_it(env, monkeypatch):
+    _, sent = env
+    refuse = {"nadie@x.com": (550, b"5.1.1 No such user")}
+    monkeypatch.setattr(smtp_ops, "_connect", lambda a: FakeSMTP(sent, refuse=refuse))
+    out = call("send_email", {"to": "ana@x.com, nadie@x.com", "cc": "bob@x.com", "text": "b"})
+    assert out["ok"] is True
+    assert out["recipients"] == ["ana@x.com", "bob@x.com"]
+    assert out["refused_recipients"] == {"nadie@x.com": "550 5.1.1 No such user"}
+
+
+def test_fully_accepted_send_has_no_refusals(env):
+    out = call("send_email", {"to": "ana@x.com", "text": "b"})
+    assert out["recipients"] == ["ana@x.com"] and out["refused_recipients"] == {}
+
+
+def test_send_tools_are_not_annotated_idempotent(env):
+    tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+    for name in ("send_email", "reply_email", "forward_email", "send_invite"):
+        assert tools[name].annotations.idempotentHint is False, name
+        assert tools[name].annotations.destructiveHint is True, name
+
+
+def test_delete_folder_tool_keeps_a_folder_with_messages(env):
+    s, _ = env
+    s.add_folder("INBOX.Archive")
+    s.add("INBOX.Archive", "From: a@x.com\nSubject: keep\n\nx\n", uid=9)
+    with pytest.raises(Exception) as ei:
+        call("delete_folder", {"folder": "INBOX.Archive"})
+    assert "folder_not_empty" in str(ei.value) and "move_email" in str(ei.value)
+    assert s.uids("INBOX.Archive") == [9]

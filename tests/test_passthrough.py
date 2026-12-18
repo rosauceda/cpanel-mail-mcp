@@ -72,8 +72,38 @@ def test_valid_login_is_cached_and_builds_account():
     v = CredentialVerifier(TEMPLATE, verify=rec, cache_seconds=60)
     a1 = v.check("Ana@Ex.com", "pw")
     a2 = v.check("ana@ex.com", "pw")
-    assert rec.calls == 1 and a1 is a2
+    assert rec.calls == 1 and a1 == a2
     assert (a1.user, a1.imap_host, a1.sent_folder) == ("ana@ex.com", "mail.ex.com", "INBOX.Sent")
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+
+def test_cache_holds_no_password_and_forgets_expired_logins(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(passthrough, "time", clock)
+    rec = Recorder({"ana@ex.com": "s3cret-pw", "luis@ex.com": "pw"})
+    v = CredentialVerifier(TEMPLATE, verify=rec, cache_seconds=60)
+    assert v.check("ana@ex.com", "s3cret-pw").password == "s3cret-pw"
+    assert list(v._ok.values()) == [1060.0]  # only a hash → expiry, no Account
+    clock.now += 61
+    v.check("luis@ex.com", "pw")  # any later request drops what expired
+    assert len(v._ok) == 1
+    v.check("ana@ex.com", "s3cret-pw")
+    assert rec.calls == 3  # expired: verified again
+
+
+def test_cache_seconds_zero_caches_nothing():
+    rec = Recorder({"ana@ex.com": "pw"})
+    v = CredentialVerifier(TEMPLATE, verify=rec, cache_seconds=0)
+    v.check("ana@ex.com", "pw")
+    v.check("ana@ex.com", "pw")
+    assert rec.calls == 2 and v._ok == {}
 
 
 def test_changed_password_is_verified_again():

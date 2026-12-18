@@ -406,3 +406,67 @@ def test_internaldate_parsing_is_locale_independent():
     d = imap_ops._parse_internaldate(" 4-Sep-2026 08:05:09 -0700")
     assert d.isoformat() == "2026-09-04T08:05:09-07:00"
     assert imap_ops._parse_internaldate("garbage") is None
+
+
+def _seed_moved_in(s: FakeServer) -> None:
+    """UID order ≠ arrival order: UID 20 was moved in after 13 and 14 arrived,
+    keeping its earlier INTERNALDATE (before `since`, inside the widened SEARCH)."""
+    _seed_dated(s)
+    s.add("INBOX", _mail("today moved in"), uid=20, received=datetime(2026, 9, 24, 8, 0, tzinfo=TZ))
+
+
+def test_since_checks_dates_before_applying_limit(server):
+    _seed_moved_in(server)
+    res = imap_ops.list_recent(_acct(), "INBOX", limit=2, since="2026-09-24T15:00:00-07:00")
+    assert [m["uid"] for m in res["messages"]] == ["14", "13"]
+    assert res["next_cursor"] is None
+
+
+def test_since_pagination_continues_past_a_moved_in_message(server):
+    _seed_moved_in(server)
+    first = imap_ops.list_recent(_acct(), "INBOX", limit=1, since="2026-09-24T15:00:00-07:00")
+    assert [m["uid"] for m in first["messages"]] == ["14"]
+    assert first["next_cursor"] == "14"
+    rest = imap_ops.list_recent(_acct(), "INBOX", limit=1, since="2026-09-24T15:00:00-07:00",
+                                cursor=first["next_cursor"])
+    assert [m["uid"] for m in rest["messages"]] == ["13"]
+    assert rest["next_cursor"] is None
+
+
+def test_search_since_checks_dates_before_applying_limit(server):
+    _seed_moved_in(server)
+    res = imap_ops.search(_acct(), "today", "SUBJECT", "INBOX", limit=2,
+                          since="2026-09-24T15:00:00-07:00")
+    assert [m["uid"] for m in res] == ["14", "13"]
+
+
+# ── delete_folder ──────────────────────────────────────────────────────
+
+
+def test_delete_folder_refuses_a_folder_with_messages(server):
+    server.add_folder("INBOX.Archive")
+    server.add("INBOX.Archive", _mail("keep me"), uid=4)
+    with pytest.raises(ToolError) as ei:
+        imap_ops.delete_folder(_acct(), "INBOX.Archive")
+    assert ei.value.code == "folder_not_empty" and "1 message" in ei.value.error
+    assert server.uids("INBOX.Archive") == [4]
+    assert not any(c[0] == "DELETE" for c in server.commands)
+
+
+def test_delete_folder_deletes_an_empty_folder(server):
+    server.add_folder("INBOX.Old")
+    r = imap_ops.delete_folder(_acct(), "INBOX.Old")
+    assert r["ok"] and "INBOX.Old" not in server.folders
+
+
+def test_delete_folder_missing_is_folder_not_found(server):
+    with pytest.raises(FolderNotFound):
+        imap_ops.delete_folder(_acct(), "INBOX.Nope")
+
+
+def test_message_count_reads_the_count_not_the_folder_name():
+    m = Mock()
+    m.status.return_value = ("OK", [b'"MESSAGES 0" (MESSAGES 7)'])
+    assert imap_ops._message_count(m, "MESSAGES 0", "x") == 7
+    m.status.return_value = ("OK", [(b'{10}', b'MESSAGES 0'), b' (MESSAGES 3)'])
+    assert imap_ops._message_count(m, "MESSAGES 0", "x") == 3

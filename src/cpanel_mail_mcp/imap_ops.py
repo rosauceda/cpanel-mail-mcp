@@ -231,12 +231,37 @@ def _filter_criteria(unread_only: bool, since_dt: datetime | None) -> list[str]:
     return crit
 
 
-def _drop_older(messages: list[dict], since_dt: datetime | None) -> tuple[list[dict], bool]:
+_DATE_BATCH = 200  # UIDs per INTERNALDATE fetch while applying `since`
+
+
+def _newest_since(m: imaplib.IMAP4_SSL, uids: list[str], since_dt: datetime | None,
+                  limit: int) -> tuple[list[str], bool]:
+    """The first `limit` of `uids` (newest first) received at or after
+    `since_dt`, and whether more matches remain after them.
+
+    The exact INTERNALDATE check happens before the cut to `limit`, not after:
+    UID order isn't arrival order (a message moved in keeps its old
+    INTERNALDATE but gets a new, high UID), so trimming first could leave out
+    valid messages and end pagination early. A message whose INTERNALDATE
+    can't be read is kept, as the widened SEARCH SINCE already matched it.
+    """
     if since_dt is None:
-        return messages, False
-    kept = [x for x in messages
-            if not x.get("received_at") or datetime.fromisoformat(x["received_at"]) >= since_dt]
-    return kept, len(kept) < len(messages)
+        return uids[:limit], len(uids) > limit
+    kept: list[str] = []
+    for i in range(0, len(uids), _DATE_BATCH):
+        chunk = uids[i:i + _DATE_BATCH]
+        status, data = m.uid("FETCH", ",".join(chunk), "(UID INTERNALDATE)")
+        if status != "OK":
+            raise RuntimeError(f"IMAP FETCH failed: {status} {_detail(data)}")
+        dates = {u: p["internaldate"] for u, p in _parse_fetch(data).items()}
+        for u in chunk:
+            if u not in dates:  # expunged since the SEARCH
+                continue
+            if dates[u] is None or dates[u] >= since_dt:
+                if len(kept) == limit:
+                    return kept, True
+                kept.append(u)
+    return kept, False
 
 
 def _uid_search(m: imaplib.IMAP4_SSL, *criteria: str) -> list[str]:
@@ -500,10 +525,9 @@ def list_recent(a: Account, folder: str = "INBOX", limit: int = 20,
         if cursor:
             cutoff = int(check_uid(cursor, "cursor"))
             uids = [u for u in uids if int(u) < cutoff]
-        page = uids[-limit:][::-1]
-        messages, dropped = _drop_older(_fetch_summaries(m, page), since_dt)
-        more = bool(page) and len(uids) > len(page) and not dropped
-        return {"messages": messages, "next_cursor": page[-1] if more else None}
+        page, more = _newest_since(m, uids[::-1], since_dt, limit)
+        return {"messages": _fetch_summaries(m, page),
+                "next_cursor": page[-1] if more and page else None}
 
 
 _SEARCH_FIELDS = ["FROM", "TO", "SUBJECT", "BODY", "TEXT"]
@@ -526,7 +550,8 @@ def search(
         _select(m, folder, a.name, readonly=True)
         extra = _filter_criteria(unread_only, since_dt)
         uids = sorted(_uid_search_text(m, field_up, query, extra), key=int)
-        return _drop_older(_fetch_summaries(m, uids[-limit:][::-1]), since_dt)[0]
+        page, _ = _newest_since(m, uids[::-1], since_dt, limit)
+        return _fetch_summaries(m, page)
 
 
 _MESSAGE_TYPES = ("message/rfc822", "message/global")
@@ -920,15 +945,45 @@ def create_folder(a: Account, folder: str) -> dict:
         return {"ok": True, "account": a.name, "folder": folder, "action": "create"}
 
 
+def _message_count(m: imaplib.IMAP4_SSL, folder: str, account: str) -> int:
+    """MESSAGES from `STATUS folder (MESSAGES)`, without selecting it."""
+    try:
+        status, data = m.status(_folder_arg(folder), "(MESSAGES)")
+    except imaplib.IMAP4.error:
+        status, data = "BAD", []
+    if status != "OK":
+        raise FolderNotFound(folder, account)
+    text = b" ".join(
+        part for item in data or [] if item
+        for part in (item if isinstance(item, tuple) else (item,)) if isinstance(part, bytes)
+    )
+    counts = re.findall(rb"\bMESSAGES (\d+)", text)
+    if not counts:
+        raise RuntimeError(f"IMAP STATUS did not report MESSAGES: {_detail(data)}")
+    return int(counts[-1])  # the last one: the folder name could contain the word
+
+
 def delete_folder(a: Account, folder: str) -> dict:
+    """IMAP DELETE, only for an empty folder: DELETE also destroys every
+    message in it, with no copy in Trash."""
     with _session(a) as m:
+        count = _message_count(m, folder, a.name)
+        if count:
+            raise ToolError(
+                f"folder {folder!r} still has {count} message(s); deleting it would "
+                "destroy them permanently",
+                hint="Move its messages elsewhere (move_email) or delete them "
+                     "(delete_email), then delete the empty folder.",
+                code="folder_not_empty",
+                context={"folder": folder, "messages": count},
+            )
+        status, resp = m.delete(_folder_arg(folder))
+        if status != "OK":
+            raise RuntimeError(f"IMAP DELETE failed: {status} {_detail(resp)}")
         try:
             m.unsubscribe(_folder_arg(folder))
         except imaplib.IMAP4.error:
             pass
-        status, resp = m.delete(_folder_arg(folder))
-        if status != "OK":
-            raise RuntimeError(f"IMAP DELETE failed: {status} {_detail(resp)}")
         return {"ok": True, "account": a.name, "folder": folder, "action": "delete"}
 
 

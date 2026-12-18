@@ -382,6 +382,7 @@ def _deliver(a: Account, save_to_sent: bool | None, send_fn: Callable[[], dict])
         "ok": True,
         "account": a.name,
         "recipients": result["recipients"],
+        "refused_recipients": result.get("refused_recipients", {}),
         "message_id": result.get("message_id"),
         "saved_to_sent": saved,
     }
@@ -422,7 +423,7 @@ Attachments = Annotated[
     annotations={
         "readOnlyHint": False,
         "destructiveHint": True,
-        "idempotentHint": True,  # via idempotency_key
+        "idempotentHint": False,  # a repeat sends again unless it reuses idempotency_key
         "openWorldHint": True,
     }
 )
@@ -483,7 +484,7 @@ def _reply_sync(a: Account, uid: str, folder: str, text: str | None, html: str |
     annotations={
         "readOnlyHint": False,
         "destructiveHint": True,
-        "idempotentHint": True,
+        "idempotentHint": False,  # a repeat sends again unless it reuses idempotency_key
         "openWorldHint": True,
     }
 )
@@ -551,7 +552,7 @@ def _forward_sync(a: Account, uid: str, folder: str, to: str, note: str | None,
     annotations={
         "readOnlyHint": False,
         "destructiveHint": True,
-        "idempotentHint": True,
+        "idempotentHint": False,  # a repeat sends again unless it reuses idempotency_key
         "openWorldHint": True,
     }
 )
@@ -618,7 +619,7 @@ async def save_draft(
     annotations={
         "readOnlyHint": False,
         "destructiveHint": True,
-        "idempotentHint": True,
+        "idempotentHint": False,  # a repeat sends again unless it reuses idempotency_key
         "openWorldHint": True,
     }
 )
@@ -755,7 +756,12 @@ async def delete_folder(
     folder: Annotated[str, Field(min_length=1)],
     account: AccountParam = None,
 ) -> FolderMutationResult:
-    """Delete an IMAP folder. Most servers refuse if it has subfolders."""
+    """Delete an empty IMAP folder.
+
+    Fails with `folder_not_empty` while the folder still holds messages:
+    IMAP DELETE would destroy them with no copy in Trash. Move or delete
+    them first. Most servers also refuse a folder that has subfolders.
+    """
     a = _begin("read", account)
     return FolderMutationResult(**await _io(imap_ops.delete_folder, a, folder))
 

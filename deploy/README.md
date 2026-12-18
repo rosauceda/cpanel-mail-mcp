@@ -132,7 +132,7 @@ claude mcp list | grep cpanel     # should show ✔ Connected
 | `CPANEL_HOST`                  | —              | credentials mode: IMAP/SMTP server for every login |
 | `MCP_ALLOWED_EMAIL_DOMAINS`    | —              | credentials mode: address domains allowed to log in |
 | `MCP_API_KEY`                  | —              | credentials mode: extra shared secret required as `X-API-Key` |
-| `MCP_CREDENTIAL_CACHE_SECONDS` | `600`          | credentials mode: cache for verified logins    |
+| `MCP_CREDENTIAL_CACHE_SECONDS` | `600`          | credentials mode: cache for verified logins (`0` = off) |
 | `EMAIL_USERS_FILE`             | —              | path to users.json → **multi-user mode**       |
 | `MCP_AUTH_TOKEN`               | —              | single-tenant bearer (ignored if users.json exists) |
 | `MCP_ALLOW_NO_AUTH`            | —              | set truthy to disable auth (dev only)          |

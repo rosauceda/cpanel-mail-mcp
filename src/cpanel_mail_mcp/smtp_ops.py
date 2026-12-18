@@ -172,6 +172,27 @@ def _enforce_attachment_limit(attachments: list[dict]) -> None:
         raise AttachmentTooLarge(total, limit)
 
 
+def _smtp_reply(code: int, resp: bytes | str) -> str:
+    text = resp.decode(errors="replace") if isinstance(resp, bytes) else str(resp)
+    return f"{code} {text}".strip()
+
+
+def _submit(a: Account, msg: EmailMessage, recipients: list[str]) -> dict:
+    """Hand `msg` to the SMTP server. A server that refuses only some RCPT TO
+    still takes the message for the rest: smtplib returns those refusals
+    instead of raising (it raises only when every recipient is refused), so
+    they are reported, not counted as delivered."""
+    with _connect(a) as s:
+        refused = s.send_message(msg, to_addrs=recipients) or {}
+    return {
+        "ok": True,
+        "recipients": [r for r in recipients if r not in refused],
+        "refused_recipients": {r: _smtp_reply(*reply) for r, reply in refused.items()},
+        "message_id": msg["Message-ID"],
+        "raw": msg.as_bytes(),
+    }
+
+
 def send(
     a: Account,
     to: str,
@@ -189,15 +210,7 @@ def send(
         a, to, subject, text, html, cc, bcc, reply_to, attachments,
         in_reply_to=in_reply_to, references=references,
     )
-    recipients = _recipients(to, cc, bcc)
-    with _connect(a) as s:
-        s.send_message(msg, to_addrs=recipients)
-    return {
-        "ok": True,
-        "recipients": recipients,
-        "message_id": msg["Message-ID"],
-        "raw": msg.as_bytes(),
-    }
+    return _submit(a, msg, _recipients(to, cc, bcc))
 
 
 
@@ -261,12 +274,4 @@ def send_invite(
         filename="invite.ics",
     )
 
-    recipients = _recipients(to, cc, bcc)
-    with _connect(a) as s:
-        s.send_message(msg, to_addrs=recipients)
-    return {
-        "ok": True,
-        "recipients": recipients,
-        "message_id": msg["Message-ID"],
-        "raw": msg.as_bytes(),
-    }
+    return _submit(a, msg, _recipients(to, cc, bcc))

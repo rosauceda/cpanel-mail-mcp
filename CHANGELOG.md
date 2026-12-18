@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Security
+- **`delete_folder` no longer destroys a folder that still holds mail.** IMAP
+  DELETE removes every message in the folder with no copy in Trash, and the
+  tool sent it whatever the folder held, although the docs said it had to be
+  empty. It now checks with `STATUS (MESSAGES)` first and fails with
+  `folder_not_empty` until the messages are moved or deleted.
+- **The credentials-mode login cache no longer keeps passwords.** Each
+  cached login held the mailbox `Account`, password included, and expired
+  entries were only cleared once 10,000 had piled up, even with
+  `MCP_CREDENTIAL_CACHE_SECONDS=0`. The cache now holds only a hash and its
+  expiry, drops entries as they expire, and with `0` caches nothing.
+
+### Fixed
+- **Partly refused sends are reported.** When the SMTP server refused some
+  recipients and accepted the rest, the send reported every recipient as
+  delivered. `recipients` now lists only the accepted ones and the new
+  `refused_recipients` gives each refused address with the server's reply.
+- **`list_recent` and `search_emails` with `since` no longer skip messages.**
+  The date was checked after cutting the list to `limit`, so a message moved
+  into the folder (new UID, older date) could take a slot, leave out valid
+  messages and end pagination early. The date is now checked first.
+- `send_email`, `reply_email`, `forward_email` and `send_invite` are no longer
+  annotated `idempotentHint: true`: only a repeated `idempotency_key` keeps a
+  retry from sending again.
+
 ## 0.7.3
 
 Security release. Upgrading is strongly recommended. Rebuild the Docker image

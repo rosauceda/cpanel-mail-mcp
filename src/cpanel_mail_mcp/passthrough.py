@@ -14,9 +14,11 @@ same `CPANEL_*` variables as the single-account setup, minus user/password),
 so a caller can only try logins against *your* mail server. Optionally
 restrict which address domains may log in with `MCP_ALLOWED_EMAIL_DOMAINS`.
 
-A login is verified with IMAP once and cached (hash of user+password) for
-`MCP_CREDENTIAL_CACHE_SECONDS`. Failed logins are throttled per mailbox and
-globally, so the endpoint can't be used to guess passwords.
+A login is verified with IMAP once and remembered for
+`MCP_CREDENTIAL_CACHE_SECONDS` (0 turns that off). The cache holds only a
+hash of user+password and its expiry, never the password, and drops entries
+as they expire. Failed logins are throttled per mailbox and globally, so the
+endpoint can't be used to guess passwords.
 """
 from __future__ import annotations
 
@@ -35,6 +37,9 @@ from .accounts import Account
 
 HEADER_USER = b"x-email-user"
 HEADER_PASSWORD = b"x-email-password"
+
+
+_MAX_CACHED_LOGINS = 10_000
 
 
 class InvalidCredentials(Exception):
@@ -172,7 +177,9 @@ class CredentialVerifier:
         self.max_global = max_failures_global
         self.window = window_seconds
         self._lock = threading.Lock()
-        self._ok: dict[bytes, tuple[float, Account]] = {}
+        # hash(user, password) → expiry. Same TTL for all, so insertion order
+        # is expiry order and expired entries are always at the front.
+        self._ok: dict[bytes, float] = {}
         self._fail_user: dict[str, deque[float]] = {}
         self._fail_global: deque[float] = deque()
 
@@ -186,6 +193,13 @@ class CredentialVerifier:
 
     def _retry_after(self, q: deque[float], now: float) -> int:
         return max(1, int(q[0] + self.window - now))
+
+    def _prune_ok(self, now: float) -> None:
+        while self._ok:
+            oldest = next(iter(self._ok))
+            if self._ok[oldest] > now and len(self._ok) <= _MAX_CACHED_LOGINS:
+                break
+            del self._ok[oldest]
 
     def check(self, user: str, password: str) -> Account:
         """Return the caller's Account or raise. Blocking (may do an IMAP login)."""
@@ -201,9 +215,9 @@ class CredentialVerifier:
         key = self._key(user, password)
         now = time.monotonic()
         with self._lock:
-            hit = self._ok.get(key)
-            if hit and hit[0] > now:
-                return hit[1]
+            self._prune_ok(now)
+            if key in self._ok:
+                return self.template.account(user, password)
             uq = self._fail_user.setdefault(user, deque())
             self._prune(uq, now)
             self._prune(self._fail_global, now)
@@ -223,9 +237,10 @@ class CredentialVerifier:
             raise
 
         with self._lock:
-            self._ok[key] = (time.monotonic() + self.cache_seconds, account)
             self._fail_user.pop(user, None)
-            if len(self._ok) > 10_000:  # drop expired entries
+            if self.cache_seconds > 0:
                 t = time.monotonic()
-                self._ok = {k: v for k, v in self._ok.items() if v[0] > t}
+                self._ok.pop(key, None)  # re-insert at the end: newest expiry
+                self._ok[key] = t + self.cache_seconds
+                self._prune_ok(t)
         return account

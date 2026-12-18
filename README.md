@@ -154,10 +154,10 @@ count; `read_email` lists them with `embedded: true`.
 | `read_email`            | read-only, idempotent, openWorld     | Headers + body (opt: attachments as base64)   |
 | `download_attachments`  | read-only, idempotent, openWorld     | Fetch attachments by name filter              |
 | `get_thread`            | read-only, idempotent, openWorld     | Ancestors + replies via Message-ID/References |
-| `send_email`            | **destructive**, idempotent          | Send new message (attachments, HTML, save-to-sent) |
-| `reply_email`           | **destructive**, idempotent          | Reply to UID, preserves References chain      |
-| `forward_email`         | **destructive**, idempotent          | Forward UID (attaches original body + files)  |
-| `send_invite`           | **destructive**, idempotent          | ICS calendar invite (RFC 5545, METHOD:REQUEST)|
+| `send_email`            | **destructive**                      | Send new message (attachments, HTML, save-to-sent) |
+| `reply_email`           | **destructive**                      | Reply to UID, preserves References chain      |
+| `forward_email`         | **destructive**                      | Forward UID (attaches original body + files)  |
+| `send_invite`           | **destructive**                      | ICS calendar invite (RFC 5545, METHOD:REQUEST)|
 | `save_draft`            | non-destructive                      | APPEND a draft to Drafts folder               |
 | `mark_read`/`mark_unread`| non-destructive, idempotent, openWorld | Toggle \\Seen flag                        |
 | `star_email`/`unstar_email`| non-destructive, idempotent, openWorld | Toggle \\Flagged flag                    |
@@ -165,7 +165,7 @@ count; `read_email` lists them with `embedded: true`.
 | `copy_email`            | non-destructive                      | IMAP COPY                                     |
 | `delete_email`          | **destructive**                      | Soft-delete → Trash (or hard with `permanent=true`); never hard-deletes on its own |
 | `create_folder`         | non-destructive                      | IMAP CREATE + SUBSCRIBE                       |
-| `delete_folder`         | **destructive**, idempotent          | IMAP DELETE (must be empty)                   |
+| `delete_folder`         | **destructive**, idempotent          | IMAP DELETE; refuses while it holds messages |
 | `rename_folder`         | non-destructive                      | IMAP RENAME                                   |
 
 Move-to-Trash uses the same path as a move. A move without native MOVE,
@@ -213,6 +213,16 @@ Any of `send_email`, `reply_email`, `forward_email`, `send_invite` accept
 `idempotency_key`. Second call with the same `(caller, key)` within 5
 minutes returns the cached first response (`idempotent_replay: true`) — no
 duplicate delivery on client retries, even when both calls arrive at once.
+Without a key every call sends again, so these tools are annotated
+`idempotentHint: false`.
+
+### Partly refused sends
+
+If the SMTP server refuses some recipients and accepts the rest, the message
+still goes to the accepted ones: `recipients` lists them and
+`refused_recipients` maps each refused address to the server's reply
+(`550 5.1.1 No such user`). Resending would deliver it twice to the others.
+If every recipient is refused, the tool fails and nothing is sent.
 
 ### Rate limiting
 
@@ -270,7 +280,7 @@ same Dokploy reaches it as `http://<app-name>:8080/mcp`) or add a domain.
 | `CPANEL_HOST`               | **yes**  | your IMAP/SMTP server (`CPANEL_IMAP_HOST`/`CPANEL_SMTP_HOST` to split) |
 | `MCP_ALLOWED_EMAIL_DOMAINS` | recommended | comma list of address domains allowed to log in |
 | `MCP_API_KEY`               | if public | extra shared secret, sent as `X-API-Key` |
-| `MCP_CREDENTIAL_CACHE_SECONDS` | no    | how long a verified login is cached (default 600) |
+| `MCP_CREDENTIAL_CACHE_SECONDS` | no    | how long a verified login is cached (default 600; `0` = off). Only a hash is kept, never the password |
 | `CPANEL_IMAP_PORT` / `CPANEL_SMTP_PORT` / `CPANEL_SENT_FOLDER` / `CPANEL_DRAFTS_FOLDER` / `CPANEL_TRASH_FOLDER` | no | same defaults as the cPanel setup |
 
 In n8n: **AI Agent → Tool → MCP Client Tool**

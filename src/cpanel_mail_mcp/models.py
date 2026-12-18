@@ -148,7 +148,13 @@ class DownloadAttachmentsResult(BaseModel):
 class SendResult(BaseModel):
     ok: bool
     account: str
-    recipients: list[str]
+    recipients: list[str] = Field(description="Addresses the SMTP server accepted the message for.")
+    refused_recipients: dict[str, str] = Field(
+        default_factory=dict,
+        description="Addresses the SMTP server refused, with its reply (e.g. '550 5.1.1 "
+                    "No such user'). The message was NOT sent to them; it was sent to "
+                    "`recipients`, so don't resend to those.",
+    )
     message_id: str | None = None
     saved_to_sent: dict | None = None
     idempotent_replay: bool = Field(
