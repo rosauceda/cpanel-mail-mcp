@@ -2,9 +2,9 @@
   "manifest_version": "0.4",
   "name": "cpanel-mail-dmf",
   "display_name": "Correo DMF",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "description": "Lee, busca, organiza y responde tu correo de De Mis Farmacias desde Claude.",
-  "long_description": "Conecta Claude directamente a tu buzon de correo corporativo por IMAP/SMTP.\n\nPuedes pedirle que busque mensajes, resuma hilos, descargue adjuntos, redacte borradores, responda o reenvie correos, organice carpetas y envie invitaciones de calendario.\n\nEl servidor corre **localmente en tu computadora**. Tu contrasena se guarda en el llavero del sistema operativo y nunca se envia a ningun servidor que no sea el de correo de la empresa.\n\n**0.7.1:** usa identificadores permanentes (UID IMAP) para mover y borrar, asi que nunca actua sobre un correo distinto al indicado.\n\n**0.7.3:** verifica el certificado del servidor de correo antes de mandar tu contrasena, y al mover o borrar un correo nunca elimina otros mensajes de la carpeta.",
+  "long_description": "Conecta Claude directamente a tu buzon de correo corporativo por IMAP/SMTP.\n\nPuedes pedirle que busque mensajes, resuma hilos, descargue adjuntos, redacte borradores, responda o reenvie correos, organice carpetas y envie invitaciones de calendario.\n\nEl servidor corre **localmente en tu computadora**. Tu contrasena se guarda en el llavero del sistema operativo y nunca se envia a ningun servidor que no sea el de correo de la empresa.\n\n**0.7.1:** usa identificadores permanentes (UID IMAP) para mover y borrar, asi que nunca actua sobre un correo distinto al indicado.\n\n**0.7.3:** verifica el certificado del servidor de correo antes de mandar tu contrasena, y al mover o borrar un correo nunca elimina otros mensajes de la carpeta.\n\n**0.7.4:** nunca borra una carpeta que todavia tiene correos, avisa si el servidor rechazo a algun destinatario y las busquedas por fecha ya no se saltan mensajes.",
   "author": {
     "name": "Rodrigo Sauceda"
   },

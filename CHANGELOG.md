@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.7.4
+
+Upgrading is recommended: `delete_folder` could destroy a folder together
+with its mail, and credentials mode kept mailbox passwords in memory. Rebuild
+the Docker image and reinstall the Claude Desktop bundle.
+
+One change to check in integrations: when the SMTP server refuses some
+recipients, `recipients` now lists only the accepted ones and the refused
+ones come in `refused_recipients`.
 
 ### Security
 - **`delete_folder` no longer destroys a folder that still holds mail.** IMAP
