@@ -43,12 +43,14 @@ class Folder:
 
 class FakeServer:
     def __init__(self, *, supports_move: bool = True, uidplus: bool = True,
-                 flags_after_literal: bool = False, utf8_search: bool = True) -> None:
+                 flags_after_literal: bool = False, utf8_search: bool = True,
+                 refuse_store: bool = False) -> None:
         self.folders: dict[str, Folder] = {}
         self.supports_move = supports_move
         self.uidplus = uidplus
         self.flags_after_literal = flags_after_literal
         self.utf8_search = utf8_search
+        self.refuse_store = refuse_store  # STORE answers NO, like a read-only ACL
         self.commands: list[tuple] = []
         self.passwords: dict[str, str] = {}  # user → password; empty = accept anything
         self.add_folder("INBOX")
@@ -349,7 +351,7 @@ class FakeIMAP:
         return "OK", out
 
     def _uid_store(self, args, literal):
-        if self.readonly:
+        if self.readonly or self.s.refuse_store:
             return "NO", [b"Mailbox is read-only"]
         uidset, op, flags = args
         fl = set(flags.strip("()").split())

@@ -350,7 +350,10 @@ async def get_thread(
     account: AccountParam = None,
 ) -> ThreadResult:
     """Collect the conversation around a message (ancestors and replies) in
-    one folder, oldest first, by Message-ID / References / In-Reply-To."""
+    one folder, oldest first, by Message-ID / References / In-Reply-To.
+
+    A thread longer than `limit` is cut to the `limit` messages around the
+    given one, which is always included."""
     a = _begin("read", account)
     data = await _io(imap_ops.get_thread, a, uid, folder, limit)
     return ThreadResult(
@@ -388,24 +391,25 @@ def _deliver(a: Account, save_to_sent: bool | None, send_fn: Callable[[], dict])
     }
 
 
-_idem_locks: dict[tuple[str, str], asyncio.Lock] = {}
+_idem_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
 
 
-async def _send_once(key: str | None, do_send: Callable[[], Awaitable[dict]]) -> SendResult:
-    """Run `do_send` at most once per (caller, idempotency_key) within the TTL,
-    including when two identical calls arrive concurrently."""
+async def _send_once(account: str, key: str | None,
+                     do_send: Callable[[], Awaitable[dict]]) -> SendResult:
+    """Run `do_send` at most once per (caller, account, idempotency_key) within
+    the TTL, including when two identical calls arrive concurrently."""
     if not key:
         return SendResult(**await do_send())
     identity = _identity()
-    lk = (identity, key)
+    lk = (identity, account, key)
     lock = _idem_locks.setdefault(lk, asyncio.Lock())
     try:
         async with lock:
-            cached = idempotency.store.get(identity, key)
+            cached = idempotency.store.get(identity, key, account)
             if cached:
                 return SendResult(**cached, idempotent_replay=True)
             payload = await do_send()
-            idempotency.store.put(identity, key, payload)
+            idempotency.store.put(identity, key, payload, account)
             return SendResult(**payload)
     finally:
         if not lock.locked():
@@ -451,7 +455,7 @@ async def send_email(
     send_fn = functools.partial(
         smtp_ops.send, a, to, subject, text, html, cc, bcc, reply_to, attachments,
     )
-    return await _send_once(idempotency_key, lambda: _io(_deliver, a, save_to_sent, send_fn))
+    return await _send_once(a.name, idempotency_key, lambda: _io(_deliver, a, save_to_sent, send_fn))
 
 
 def _reply_sync(a: Account, uid: str, folder: str, text: str | None, html: str | None,
@@ -507,7 +511,7 @@ async def reply_email(
     """
     _check_send_gate(confirm)
     a = _begin("send", account)
-    return await _send_once(idempotency_key, lambda: _io(
+    return await _send_once(a.name, idempotency_key, lambda: _io(
         _reply_sync, a, uid, folder, text, html, reply_all, attachments, save_to_sent,
     ))
 
@@ -571,7 +575,7 @@ async def forward_email(
     """Forward a message with its attachments. Subject gets `Fwd:`; original headers quoted."""
     _check_send_gate(confirm)
     a = _begin("send", account)
-    return await _send_once(idempotency_key, lambda: _io(
+    return await _send_once(a.name, idempotency_key, lambda: _io(
         _forward_sync, a, uid, folder, to, text, cc, bcc, save_to_sent,
     ))
 
@@ -649,7 +653,7 @@ async def send_invite(
         smtp_ops.send_invite, a, to, subject, start, end, description, location,
         organizer, attendees, cc, bcc, text, html, timezone=timezone,
     )
-    return await _send_once(idempotency_key, lambda: _io(_deliver, a, save_to_sent, send_fn))
+    return await _send_once(a.name, idempotency_key, lambda: _io(_deliver, a, save_to_sent, send_fn))
 
 
 # ── Flag / move / delete ───────────────────────────────────────────────

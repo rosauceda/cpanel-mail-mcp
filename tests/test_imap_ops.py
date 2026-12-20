@@ -335,6 +335,44 @@ def test_get_thread_finds_ancestors_and_replies(server):
         assert [m["uid"] for m in t["messages"]] == ["20", "21", "25"], start
 
 
+def test_store_refused_by_server_is_an_error(server):
+    _seed(server)
+    server.refuse_store = True
+    for op in (imap_ops.mark_read, imap_ops.mark_unread, imap_ops.star, imap_ops.unstar):
+        with pytest.raises(ToolError) as ei:
+            op(_acct(), "7", "INBOX")
+        assert ei.value.code == "store_failed"
+    assert server.get("INBOX", 7).flags == {"\\Seen"}
+
+
+def test_get_thread_limit_keeps_the_requested_message(server):
+    server.add("INBOX", _mail("t", msgid="<m1@x>"), uid=1)
+    for n in range(2, 9):  # a chain of 8 replies, each to the one before
+        server.add("INBOX", _mail("Re: t", msgid=f"<m{n}@x>",
+                                  extra=f"In-Reply-To: <m{n - 1}@x>\nReferences: <m{n - 1}@x>\n"),
+                   uid=n)
+    for start, want in (("8", ["6", "7", "8"]), ("1", ["1", "2", "3"]), ("5", ["4", "5", "6"])):
+        t = imap_ops.get_thread(_acct(), start, "INBOX", limit=3)
+        assert [m["uid"] for m in t["messages"]] == want, start
+
+
+def test_folded_headers_come_back_on_one_line(server):
+    server.add("INBOX", (
+        "From: Ana <ana@x.com>\nTo: me@ex.com,\n bob@x.com\n"
+        "Subject: Quarterly report for the regional\n sales team\n\nhi\n"
+    ), uid=4)
+    msg = imap_ops.read_email(_acct(), "4", "INBOX")
+    assert msg["subject"] == "Quarterly report for the regional sales team"
+    assert msg["to"] == "me@ex.com, bob@x.com"
+    [summary] = imap_ops.list_recent(_acct(), "INBOX")["messages"]
+    assert summary["subject"] == msg["subject"]
+
+
+def test_encoded_word_cannot_smuggle_a_line_break(server):
+    server.add("INBOX", "From: a@x.com\nSubject: =?utf-8?q?one=0D=0Atwo?=\n\nhi\n", uid=4)
+    assert imap_ops.read_email(_acct(), "4", "INBOX")["subject"] == "one two"
+
+
 def test_trash_detection_by_common_name(server):
     _seed(server)
     server.add_folder("INBOX.Trash")  # no SPECIAL-USE flag

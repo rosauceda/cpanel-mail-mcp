@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **Replying to or forwarding a message with a long subject works.** Mail
+  servers fold long headers onto several lines. The subject kept the line
+  break, Python refused to build a header with it, and `reply_email` and
+  `forward_email` failed. Header values are now unfolded when read, and a line
+  break that an encoded-word decodes to becomes a space, so subjects and
+  address lists in every listing also come back on one line.
+- **`mark_read`, `mark_unread`, `star_email` and `unstar_email` report a
+  refused change.** They returned `ok: true` even when the IMAP server refused
+  the STORE, for example on a read-only folder. They now fail with
+  `store_failed`.
+- **`get_thread` always includes the message asked about.** A thread longer
+  than `limit` was cut to its oldest messages, which could leave out the one
+  requested. It now returns the `limit` messages around it.
+- **An `idempotency_key` applies to one account.** In local mode all accounts
+  share one caller, so reusing a key on a second account returned the first
+  account's result and the second message was never sent.
+
 ## 0.7.4
 
 Upgrading is recommended: `delete_folder` could destroy a folder together

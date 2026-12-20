@@ -83,6 +83,18 @@ def test_forward_html_only_keeps_html(env):
     assert "<b>hi</b>" in html and "FYI" in html
 
 
+def test_reply_and_forward_work_when_the_subject_is_folded(env):
+    s, sent = env
+    s.add("INBOX", (
+        "From: a@x.com\nSubject: Quarterly report for the regional\n sales team\n"
+        "Message-ID: <q@x>\n\nhi\n"
+    ), uid=9)
+    call("reply_email", {"uid": "9", "text": "ok"})
+    assert sent[-1][0]["Subject"] == "Re: Quarterly report for the regional sales team"
+    call("forward_email", {"uid": "9", "to": "z@x.com"})
+    assert sent[-1][0]["Subject"] == "Fwd: Quarterly report for the regional sales team"
+
+
 def test_uid_range_rejected_by_schema(env):
     s, _ = env
     s.add("INBOX", "From: a@x.com\nSubject: keep\n\nx\n", uid=5)
@@ -119,6 +131,24 @@ def test_idempotency_key_sends_once_even_when_concurrent(env, monkeypatch):
     results = [r[1] if isinstance(r, tuple) else r for r in asyncio.run(both())]
     assert len(sent) == 1
     assert sorted(r["idempotent_replay"] for r in results) == [False, True]
+
+
+def test_idempotency_key_is_scoped_to_the_account(env, monkeypatch):
+    _, sent = env
+    monkeypatch.setenv("EMAIL_ACCOUNTS_JSON", json.dumps([
+        {"name": n, "user": f"{n}@ex.com", "password": "p", "host": "mail.ex.com",
+         "sent_folder": "INBOX.Sent"}
+        for n in ("work", "home")
+    ]))
+    monkeypatch.setattr(server, "_accounts_cache", None)
+    args = {"to": "z@x.com", "subject": "s", "text": "b", "idempotency_key": "k1"}
+    first = call("send_email", {**args, "account": "work"})
+    other = call("send_email", {**args, "account": "home"})
+    again = call("send_email", {**args, "account": "work"})
+    assert len(sent) == 2
+    assert [m["From"] for m, _ in sent] == ["work@ex.com", "home@ex.com"]
+    assert (first["idempotent_replay"], other["idempotent_replay"], again["idempotent_replay"]) \
+        == (False, False, True)
 
 
 def test_tools_run_off_the_event_loop(env, monkeypatch):

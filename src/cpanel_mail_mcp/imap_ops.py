@@ -120,13 +120,25 @@ def _select(m: imaplib.IMAP4_SSL, folder: str, account: str, readonly: bool = Fa
 # ── parsing helpers ────────────────────────────────────────────────────
 
 
+_FOLD_RE = re.compile(r"\r?\n(?=[ \t])")
+
+
 def _decode(raw) -> str:
+    """A header value as one line of text.
+
+    Servers fold long headers onto several lines (RFC 5322 §2.2.3). Left
+    folded, a subject can't be reused in a reply: Python refuses header
+    values that contain CR or LF.
+    """
     if not raw:
         return ""
+    s = _FOLD_RE.sub("", str(raw))
     try:
-        return str(make_header(decode_header(str(raw))))
+        s = str(make_header(decode_header(s)))
     except Exception:
-        return str(raw)
+        pass
+    # An encoded-word can still decode to CR/LF.
+    return re.sub(r"[\r\n]+", " ", s)
 
 
 def _part_text(part) -> str:
@@ -772,7 +784,13 @@ def get_thread(a: Account, uid: str, folder: str = "INBOX", limit: int = 50) -> 
                         ids = ids_of(email.message_from_bytes(info["body"]))
                         frontier |= ids - known_ids
                         known_ids |= ids
-        ordered = sorted(thread_uids, key=int)[:limit]
+        ordered = sorted(thread_uids, key=int)
+        if len(ordered) > limit:
+            # Keep `limit` consecutive messages around the one asked about,
+            # so the cut never drops it.
+            i = ordered.index(uid)
+            start = min(max(0, i - limit // 2), len(ordered) - limit)
+            ordered = ordered[start:start + limit]
         messages = _fetch_summaries(m, ordered)
         return {"account": a.name, "folder": folder, "root_uid": uid,
                 "subject": subject, "messages": messages}
@@ -795,6 +813,20 @@ def append_message(a: Account, folder: str, raw: bytes, flags: str = "\\Seen") -
         return {"ok": True, "folder": folder, "response": detail}
 
 
+def _store(m: imaplib.IMAP4_SSL, uid: str, op: str, flags: list[str], folder: str) -> None:
+    try:
+        status, resp = m.uid("STORE", uid, op, "(" + " ".join(flags) + ")")
+    except imaplib.IMAP4.error as e:  # imaplib raises on a BAD reply
+        status, resp = "BAD", [str(e).encode()]
+    if status != "OK":
+        raise ToolError(
+            f"IMAP server refused to change flags {' '.join(flags)} on uid {uid} "
+            f"in {folder!r}: {status} {_detail(resp)}",
+            hint="The folder may be read-only for this account.",
+            code="store_failed",
+        )
+
+
 def set_flags(a: Account, uid: str, folder: str, add: list[str] | None = None,
               remove: list[str] | None = None) -> dict:
     uid = check_uid(uid)
@@ -802,9 +834,9 @@ def set_flags(a: Account, uid: str, folder: str, add: list[str] | None = None,
         _select(m, folder, a.name)
         _require_message(m, uid, folder)
         if add:
-            m.uid("STORE", uid, "+FLAGS.SILENT", "(" + " ".join(add) + ")")
+            _store(m, uid, "+FLAGS.SILENT", add, folder)
         if remove:
-            m.uid("STORE", uid, "-FLAGS.SILENT", "(" + " ".join(remove) + ")")
+            _store(m, uid, "-FLAGS.SILENT", remove, folder)
         return {"ok": True, "account": a.name, "uid": uid, "folder": folder,
                 "flags_after": _fetch_flags(m, uid)}
 

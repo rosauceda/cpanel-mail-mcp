@@ -69,6 +69,13 @@ def test_idempotency_isolates_identities():
     assert s.get("bob", "k1") is None
 
 
+def test_idempotency_isolates_accounts():
+    s = IdempotencyStore(ttl_seconds=60)
+    s.put("local", "k1", {"from": "work"}, account="work")
+    assert s.get("local", "k1", account="home") is None
+    assert s.get("local", "k1", account="work") == {"from": "work"}
+
+
 def test_idempotency_empty_key_never_caches():
     s = IdempotencyStore(ttl_seconds=60)
     s.put("alice", "", {"x": 1})
