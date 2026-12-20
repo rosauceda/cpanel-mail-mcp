@@ -1,4 +1,4 @@
-"""Punto de entrada del bundle MCPB "Correo DMF".
+"""Punto de entrada del bundle MCPB "Correo MCP".
 
 El bundle lleva el paquete cpanel_mail_mcp copiado en src/ (build.sh lo toma
 de ../src) y declara solo sus dependencias en pyproject.toml; uv las instala
@@ -59,9 +59,9 @@ _SAC_KEY = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
 _SAC_VALUE = "VerifiedAndReputablePolicyState"  # 0 apagado, 1 activo, 2 evaluacion
 
 _HEADLINES = {
-    "policy": "Correo DMF no pudo arrancar: Windows bloqueo uno de sus componentes.",
-    "antivirus": "Correo DMF no pudo arrancar: el antivirus bloqueo uno de sus componentes.",
-    "native": "Correo DMF no pudo arrancar: Windows no pudo cargar uno de sus componentes.",
+    "policy": "Correo MCP no pudo arrancar: Windows bloqueo uno de sus componentes.",
+    "antivirus": "Correo MCP no pudo arrancar: el antivirus bloqueo uno de sus componentes.",
+    "native": "Correo MCP no pudo arrancar: Windows no pudo cargar uno de sus componentes.",
 }
 
 _SAC_ON = """\
@@ -123,17 +123,17 @@ _NATIVE = """\
 Prueba esto:
   1. Cierra Claude por completo (tambien desde el icono junto al reloj) y
      vuelve a abrirlo.
-  2. Si sigue fallando, desinstala la extension Correo DMF y vuelve a
+  2. Si sigue fallando, desinstala la extension Correo MCP y vuelve a
      instalarla.
   3. Si aun falla, manda este mensaje a TI: puede ser un antivirus o una
      politica de seguridad de Windows."""
 
 _MISSING = """\
-Correo DMF no pudo arrancar: falta un componente de la extension.
+Correo MCP no pudo arrancar: falta un componente de la extension.
 
   Error original: {original}
 
-La instalacion quedo incompleta o danada. Desinstala la extension Correo DMF y
+La instalacion quedo incompleta o danada. Desinstala la extension Correo MCP y
 vuelve a instalarla con internet disponible: la primera vez que arranca
 descarga sus dependencias."""
 
@@ -157,7 +157,7 @@ def _check_config() -> None:
         print(
             "No se pudo iniciar la extension: falta configuracion.\n"
             "Campos vacios: " + ", ".join(missing) + "\n"
-            "Abre Configuracion > Extensiones > Correo DMF y completalos.",
+            "Abre Configuracion > Extensiones > Correo MCP y completalos.",
             file=sys.stderr,
         )
         raise SystemExit(1)
@@ -322,7 +322,7 @@ def main() -> None:
         try:
             message = _explain_load_failure(exc)
         except Exception:  # el diagnostico nunca debe tapar el error original
-            message = f"Correo DMF no pudo arrancar: {exc!r}"
+            message = f"Correo MCP no pudo arrancar: {exc!r}"
         print(message, file=sys.stderr)
         raise SystemExit(1) from exc
 

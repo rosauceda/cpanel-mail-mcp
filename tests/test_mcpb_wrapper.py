@@ -36,7 +36,7 @@ def dll_error(message: str = BLOCKED_ES) -> ImportError:
 def test_app_control_block_with_smart_app_control_on(wrapper, monkeypatch):
     monkeypatch.setattr(wrapper, "_smart_app_control_state", lambda: 1)
     msg = wrapper._explain_load_failure(dll_error())
-    assert msg.startswith("Correo DMF no pudo arrancar: Windows bloqueo")
+    assert msg.startswith("Correo MCP no pudo arrancar: Windows bloqueo")
     assert PYD in msg
     assert "Smart App Control" in msg and '"Desactivado"' in msg
     assert "No es un problema de internet" in msg

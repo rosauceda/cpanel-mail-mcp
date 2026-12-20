@@ -1,5 +1,5 @@
 [project]
-name = "cpanel-mail-dmf"
+name = "cpanel-mail-mcp"
 version = "0.7.5"
 description = "MCPB bundle for cpanel-mail-mcp (UID-safe 0.7.1+, vendored in src/)"
 requires-python = ">=3.10"

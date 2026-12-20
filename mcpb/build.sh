@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Arma dist/cpanel-mail-dmf-<version>.mcpb, la extension "Correo DMF" para
+# Arma dist/cpanel-mail-mcp-<version>.mcpb, la extension "Correo MCP" para
 # Claude Desktop: el manifest y el wrapper de esta carpeta mas el paquete
-# cpanel_mail_mcp de ../src, que va copiado dentro del bundle porque PyPI solo
-# tiene 0.7.0.
+# cpanel_mail_mcp de ../src, que va copiado dentro del bundle, asi que la
+# extension lleva el mismo codigo que esta version del repo.
 #
 # Uso: mcpb/build.sh   (necesita Node para npx)
 set -euo pipefail
@@ -27,7 +27,7 @@ cp "$here/src/server.py" "$stage/src/"
 rsync -a --exclude '__pycache__' --exclude '*.pyc' "$root/src/cpanel_mail_mcp" "$stage/src/"
 
 mkdir -p "$root/dist"
-out="$root/dist/cpanel-mail-dmf-$version.mcpb"
+out="$root/dist/cpanel-mail-mcp-$version.mcpb"
 npx -y "$mcpb" validate "$stage/manifest.json"
 npx -y "$mcpb" pack "$stage" "$out"
 echo "Listo: $out"

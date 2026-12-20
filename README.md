@@ -356,7 +356,7 @@ error with `retry_after_seconds`.
 address, password and mail server; the password is kept encrypted in the system keychain.
 
 ```bash
-./mcpb/build.sh        # → dist/cpanel-mail-dmf-<version>.mcpb
+./mcpb/build.sh        # → dist/cpanel-mail-mcp-<version>.mcpb
 ```
 
 Double-click the `.mcpb` file to install it. Build details and Windows troubleshooting are in [mcpb/README.md](mcpb/README.md).

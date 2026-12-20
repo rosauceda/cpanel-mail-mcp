@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **The Claude Desktop extension is now "Correo MCP" (`cpanel-mail-mcp`).**
+  It was "Correo DMF" (`cpanel-mail-dmf`), named after one organization, and
+  `mcpb/build.sh` now builds `dist/cpanel-mail-mcp-<version>.mcpb`. With a new
+  identifier, Claude Desktop installs it as a separate extension: after
+  installing "Correo MCP" and entering the account there, uninstall
+  "Correo DMF".
+
 ## 0.7.5
 
 Upgrading is recommended: with OAuth on, `/register` handed the Cloudflare
