@@ -1,79 +1,141 @@
-# cpanel-mail-mcp
+<div align="center">
 
-MCP server for IMAP/SMTP email accounts — works with cPanel, Gmail
-(app passwords), Outlook, Fastmail, iCloud, or any provider that speaks
-plain IMAP + SMTP.
+# 📬 cpanel-mail-mcp
 
-## Features
+**Give Claude, or any MCP client, a real mailbox.**<br>
+Read, search, send, reply, organize and schedule over plain IMAP + SMTP.
 
-* **22 typed MCP tools** — one per operation with Pydantic input/output schemas, tool annotations (`readOnlyHint`/`destructiveHint`/…), and actionable error messages
-* **Full mailbox management** — read, search, threading, move, copy, flag, star, delete, reply, forward, drafts, calendar invites, folder create/delete/rename
-* **n8n / Docker ready** — `MCP_AUTH_MODE=credentials`: each client sends its own mailbox login per request, the server stores no passwords; Dockerfile for Dokploy
-* **Multi-user server mode** — one instance, many users, each with their own bearer token and mailbox (per-request isolation; users.json changes apply without a restart)
-* **OAuth 2.1 via Cloudflare Access** — optional SSO (Google / GitHub / Email OTP) instead of shared bearer tokens; server exposes RFC 9728 protected-resource metadata, RFC 8414 AS metadata, and RFC 7591 DCR — proxied over CF Access SaaS OIDC
-* **Idempotent sends** — pass `idempotency_key` on `send_email`/`reply_email`/`forward_email`/`send_invite` to safely retry after client timeouts
-* **Per-caller rate limiting** — sliding window (send: 30/min, read: 300/min defaults), tunable per bucket
-* **Attachment size guard** — configurable cap (default 25 MB total)
-* **Multi-account** — manage multiple email accounts from different providers
-* **Read, search, list** — full IMAP support with folder browsing
-* **Send emails** — plain text, HTML, or both (multipart/alternative)
-* **Attachments** — send as base64/inline data, or by file path in local (stdio) mode
-* **Download attachments** — extract attachments from received emails as base64
-* **Calendar invites** — send proper ICS invitations with Accept/Decline buttons
-* **Save to Sent** — automatically saves sent emails to the Sent folder via IMAP
-* **Optional send gate** — configurable confirmation code to prevent accidental sends
-* **International folders & search** — UTF-7 folder names; accented search terms (`Reunión`) via UTF-8 SEARCH
-* **Stable message IDs** — every `uid` is a real IMAP UID, safe to reuse across calls
-* **Attachment flag in listings** — `has_attachments` / `attachment_count` per message, without downloading bodies
+[![PyPI](https://img.shields.io/pypi/v/cpanel-mail-mcp?label=PyPI&color=3775A9)](https://pypi.org/project/cpanel-mail-mcp/)
+[![Python](https://img.shields.io/pypi/pyversions/cpanel-mail-mcp?color=3776AB)](https://pypi.org/project/cpanel-mail-mcp/)
+[![MCP tools](https://img.shields.io/badge/MCP-22%20tools-8A2BE2)](#-tools)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2EA44F)](LICENSE)
+
+Works with **cPanel** · **Gmail** · **Fastmail** · **iCloud** · any provider that speaks IMAP + SMTP
+
+[Quick start](#-quick-start) · [Pick your setup](#-pick-your-setup) · [Tools](#-tools) · [Shared server](#-run-it-as-a-shared-server) · [Troubleshooting](#-troubleshooting)
+
+</div>
+
+---
+
+## 💬 What you can ask
+
+Once it is connected, you talk to your mailbox in plain language:
+
+> 📥 *"Show me my unread emails from the last 2 days."*<br>
+> 🔎 *"Find the invoice Ana sent last week and download the PDF."*<br>
+> ↩️ *"Reply to that thread saying I'll review it on Friday."*<br>
+> 🗂️ *"Move every newsletter in my inbox to a folder called Newsletters."*<br>
+> 📅 *"Send the team a meeting invite for Tuesday at 10:00."*
+
+```text
+ ┌──────────────────────┐        ┌───────────────────┐        ┌──────────────────────┐
+ │  Claude Code         │        │                   │        │                      │
+ │  Claude Desktop      │<─MCP──>│  cpanel-mail-mcp  │<─IMAP─>│  Your mail server    │
+ │  n8n · Messages API  │        │    (22 tools)     │──SMTP─>│  cPanel, Gmail, ...  │
+ └──────────────────────┘        └───────────────────┘        └──────────────────────┘
+```
+
+## ✨ Highlights
+
+| 📬 Your mailbox | 🛡️ Safety | 🖥️ Deployment |
+|---|---|---|
+| Read, search and follow whole threads | Typed tools with read-only / destructive hints, so clients ask before acting | Runs locally over stdio: nothing to host |
+| Send text, HTML, attachments and calendar invites | Optional send gate: a code the agent must pass before anything goes out | Docker image for n8n that stores **no passwords** |
+| Reply and forward with threading intact | Idempotent sends: a retried request never sends twice | One server for the whole team, one token per person |
+| Drafts, stars, read/unread, move, copy, delete | Deletes go to Trash; a folder is only deleted when it is empty | Optional SSO (Google, GitHub, email code) via Cloudflare Access |
+| Folder create, rename, delete, with accented names | Per-caller rate limits and an attachment size cap | Several accounts from different providers at once |
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
-## Install
+---
 
-### With `uvx` (recommended, no venv setup)
+## 🚀 Quick start
+
+Three steps to use your mailbox from Claude Code. You need [uv](https://docs.astral.sh/uv/getting-started/installation/) installed (it provides `uvx`).
+
+### 1️⃣ Find your mail server settings
+
+| Provider | IMAP host (port 993) | SMTP host : port | Password to use | Sent folder |
+|---|---|---|---|---|
+| **cPanel** / most web hosts | `mail.yourdomain.com` | `mail.yourdomain.com` : `465` | Your mailbox password | `INBOX.Sent` |
+| **Gmail** | `imap.gmail.com` | `smtp.gmail.com` : `587` | An [app password](https://myaccount.google.com/apppasswords) (needs 2-Step Verification) | `[Gmail]/Sent Mail` |
+| **Fastmail** | `imap.fastmail.com` | `smtp.fastmail.com` : `465` | An app password | `Sent` |
+| **iCloud Mail** | `imap.mail.me.com` | `smtp.mail.me.com` : `587` | An app-specific password | `Sent Messages` |
+| **Outlook / Microsoft 365** | `outlook.office365.com` | `smtp.office365.com` : `587` | See the note below | `Sent Items` |
+
+> [!TIP]
+> On cPanel, open **Email Accounts → Connect Devices** to see your exact host names.
+> Not sure what your folders are called? Once connected, ask Claude to *"list my mail folders"*.
+> Gmail translates folder names into your account's language.
+
+> [!NOTE]
+> Microsoft is phasing out password sign-in for IMAP and SMTP. This server signs in with a password,
+> so Outlook and Microsoft 365 only work where your account or tenant still allows it.
+
+Port `465` uses SSL from the start; any other SMTP port (usually `587`) upgrades with STARTTLS.
+
+### 2️⃣ Add it to Claude Code
 
 ```bash
 claude mcp add cpanel-mail \
-  -e CPANEL_USER=you@example.com \
+  -e CPANEL_USER=you@yourdomain.com \
   -e CPANEL_PASS='your_password' \
-  -e CPANEL_SMTP_HOST=mail.example.com \
-  -e CPANEL_IMAP_HOST=mail.example.com \
+  -e CPANEL_IMAP_HOST=mail.yourdomain.com \
+  -e CPANEL_SMTP_HOST=mail.yourdomain.com \
+  -e CPANEL_SENT_FOLDER=INBOX.Sent \
   -- uvx cpanel-mail-mcp
 ```
 
-### With `pipx`
+Swap in the values from the table. For Gmail or iCloud, also add `-e CPANEL_SMTP_PORT=587`.
+
+<details>
+<summary>Prefer <code>pipx</code>?</summary>
 
 ```bash
 pipx install cpanel-mail-mcp
 claude mcp add cpanel-mail \
-  -e CPANEL_USER=you@example.com -e CPANEL_PASS='...' \
-  -e CPANEL_SMTP_HOST=mail.example.com -e CPANEL_IMAP_HOST=mail.example.com \
+  -e CPANEL_USER=you@yourdomain.com -e CPANEL_PASS='...' \
+  -e CPANEL_IMAP_HOST=mail.yourdomain.com -e CPANEL_SMTP_HOST=mail.yourdomain.com \
   -- cpanel-mail-mcp
 ```
 
-### Claude Desktop extension (`.mcpb`)
+</details>
 
-[`mcpb/`](mcpb/) holds the one-click Claude Desktop extension ("Correo DMF"):
-`./mcpb/build.sh` packs it into `dist/cpanel-mail-dmf-<version>.mcpb`. See
-[mcpb/README.md](mcpb/README.md).
-
-### Development install (from a git checkout)
+### 3️⃣ Check it and say hello
 
 ```bash
-git clone https://github.com/rosauceda/cpanel-mail-mcp
-cd cpanel-mail-mcp
-python -m venv .venv && source .venv/bin/activate
-pip install -e .
-cp .env.example .env         # edit
-cpanel-mail-mcp              # runs the stdio server
-# or: python -m cpanel_mail_mcp
+claude mcp list        # cpanel-mail should show ✔ Connected
 ```
 
-## Configuration
+Then, in Claude Code: *"List my 5 most recent emails."* 🎉
 
-Three ways, in priority order:
+---
 
-### 1. `EMAIL_ACCOUNTS_JSON` (best for multi-account)
+## 🧭 Pick your setup
+
+| I want to… | Use | How it signs in | Guide |
+|---|---|---|---|
+| 💻 Use my mailbox from Claude Code on my computer | Local server (stdio) | Your password, kept in `~/.claude.json` | [Quick start](#-quick-start) |
+| 🖱️ Install it in Claude Desktop without a terminal | Desktop extension (`.mcpb`) | Your password, kept encrypted in the system keychain | [Desktop extension](#-claude-desktop-extension) |
+| ⚙️ Connect n8n or another automation tool | Docker, credentials mode | Each request carries the mailbox login; **nothing stored** | [Docker + n8n](#-docker--dokploy--n8n) |
+| 👥 Share one server with my team | Multi-user server | One bearer token per person | [Team server](#-team-server-multi-user) |
+| 🔒 Run a private HTTP endpoint just for me | Single-tenant server | One bearer token | [Just me](#-just-me-single-tenant) |
+| 🪪 Let people sign in with Google or GitHub | Team server + Cloudflare Access | OAuth 2.1 / SSO | [OAuth](#-oauth-21-via-cloudflare-access) |
+
+---
+
+## ⚙️ Configuration
+
+There are three ways to describe your accounts. The server uses the first one it finds:
+
+| # | Option | Best for |
+|---|---|---|
+| 1 | `EMAIL_ACCOUNTS_JSON`: a JSON list in an env var | Several accounts |
+| 2 | `EMAIL_ACCOUNTS_FILE`: path to a JSON file with the same list | Several accounts, kept out of your shell |
+| 3 | `CPANEL_USER`, `CPANEL_PASS`, `CPANEL_IMAP_HOST`, … | One account (what the quick start uses) |
+
+**Several accounts at once:**
 
 ```bash
 export EMAIL_ACCOUNTS_JSON='[
@@ -86,99 +148,101 @@ export EMAIL_ACCOUNTS_JSON='[
 ]'
 ```
 
-### 2. `EMAIL_ACCOUNTS_FILE`
+Every tool takes an optional `account` (for example `"gmail"`); leave it out to use the first account.
+In multi-user server mode it is ignored: the caller's token decides the mailbox.
 
-Point to a JSON file with the same shape.
+<details>
+<summary><b>📋 All account fields</b></summary>
 
-### 3. Legacy single-account (`CPANEL_*`)
+| Field | Required | Default | What it is |
+|---|---|---|---|
+| `name` | no | `user` | Short handle you pass as `account` |
+| `user` | **yes** | — | Mailbox login, usually the full address |
+| `password` | **yes** | — | Mailbox or app password |
+| `smtp_host` | **yes** | — | Outgoing server |
+| `smtp_port` | no | `465` | `465` = SSL, anything else = STARTTLS |
+| `imap_host` | **yes** | — | Incoming server |
+| `imap_port` | no | `993` | IMAP over SSL |
+| `sent_folder` | no | `Sent` | Where sent mail is saved |
+| `drafts_folder` | no | `Drafts` | Where `save_draft` writes |
+| `save_to_sent` | no | `true` | Save a copy of every sent message |
+| `from_name` | no | — | Display name in `From:` |
+| `sso_emails` | no | `[]` | OAuth mode only: other login addresses (e.g. `me@gmail.com`) that map to this mailbox |
+| `trash_folder` | no | auto-detect | Uses the server's `\Trash` folder, then common names |
 
-Backwards compatible with 0.1.x installs. See [`.env.example`](.env.example).
+The single-account variables have the same names in upper case with a `CPANEL_` prefix:
+`CPANEL_SMTP_PORT`, `CPANEL_SENT_FOLDER`, `CPANEL_FROM_NAME`, and so on. See [`.env.example`](.env.example).
 
-### Account fields
+</details>
 
-| field           | required | default   |
-|-----------------|----------|-----------|
-| `name`          | no       | `user`    |
-| `user`          | **yes**  | —         |
-| `password`      | **yes**  | —         |
-| `smtp_host`     | **yes**  | —         |
-| `smtp_port`     | no       | `465`     |
-| `imap_host`     | **yes**  | —         |
-| `imap_port`     | no       | `993`     |
-| `sent_folder`   | no       | `Sent`    |
-| `drafts_folder` | no       | `Drafts`  |
-| `save_to_sent`  | no       | `true`    |
-| `from_name`     | no       | —         |
-| `sso_emails`    | no       | `[]`      |
-| `trash_folder`  | no       | auto-detect (SPECIAL-USE `\Trash`, then common names) |
+<details>
+<summary><b>📄 Loading a <code>.env</code> file</b></summary>
 
-`sso_emails` is a list of external identities (e.g. Google login addresses)
-that map to this account. Only used in OAuth mode: the JWT `email` claim is
-looked up here before falling back to `user`. Handy when the SSO identity
-differs from the mailbox address — e.g. logging in with `me@gmail.com` to
-access `me@company.com`.
-
-### Loading a dev `.env`
-
-The server auto-loads `.env` from the current working directory. Point it
-elsewhere with:
+The server loads `.env` from the current working directory. To use another file:
 
 ```bash
 export EMAIL_ENV_FILE=/absolute/path/to/.env
 ```
 
-## Tools
+</details>
 
-Since 0.7.0 the server exposes one tool per operation (was a single
-dispatcher tool before). Every tool has a typed Pydantic input schema, an
-`outputSchema` for `structuredContent`, and annotations
-(`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`)
-so clients can render the right approval UI.
+---
 
-Every `uid` is a real IMAP UID (stable across calls and sessions), never a
-sequence number. Tools that take a `uid` accept exactly one numeric UID —
-ranges like `1:*` are rejected. Read-only tools open folders with EXAMINE,
-so `read_email` does **not** mark a message as read (use `mark_read`).
+## 🧰 Tools
 
-Every message in `list_recent` / `search_emails` / `get_thread` carries
-`has_attachments` and `attachment_count`, read from IMAP BODYSTRUCTURE (no
-bodies downloaded). Images embedded in the HTML (signature logos) don't
-count; `read_email` lists them with `embedded: true`.
+22 tools, one per operation. Each has a typed input and output schema and hints that tell your client
+whether it only reads, changes your mailbox, or sends and deletes, so the client can ask before acting.
 
-| tool                    | annotations                          | purpose                                       |
-|-------------------------|--------------------------------------|-----------------------------------------------|
-| `list_accounts`         | read-only, idempotent                | Accounts visible to caller (no secrets)       |
-| `list_folders`          | read-only, idempotent, openWorld     | IMAP folders (UTF-7 decoded)                  |
-| `list_recent`           | read-only, idempotent, openWorld     | Paginated recent messages + flags + `has_attachments`; filters `unread_only`, `since` (`2h`, `1d`, ISO) |
-| `search_emails`         | read-only, idempotent, openWorld     | IMAP SEARCH by FROM/TO/SUBJECT/BODY/TEXT      |
-| `read_email`            | read-only, idempotent, openWorld     | Headers + body (opt: attachments as base64)   |
-| `download_attachments`  | read-only, idempotent, openWorld     | Fetch attachments by name filter              |
-| `get_thread`            | read-only, idempotent, openWorld     | Ancestors + replies via Message-ID/References |
-| `send_email`            | **destructive**                      | Send new message (attachments, HTML, save-to-sent) |
-| `reply_email`           | **destructive**                      | Reply to UID, preserves References chain      |
-| `forward_email`         | **destructive**                      | Forward UID (attaches original body + files)  |
-| `send_invite`           | **destructive**                      | ICS calendar invite (RFC 5545, METHOD:REQUEST)|
-| `save_draft`            | non-destructive                      | APPEND a draft to Drafts folder               |
-| `mark_read`/`mark_unread`| non-destructive, idempotent, openWorld | Toggle \\Seen flag                        |
-| `star_email`/`unstar_email`| non-destructive, idempotent, openWorld | Toggle \\Flagged flag                    |
-| `move_email`            | non-destructive                      | Native MOVE, or COPY plus UID-scoped cleanup with UIDPLUS |
-| `copy_email`            | non-destructive                      | IMAP COPY                                     |
-| `delete_email`          | **destructive**                      | Soft-delete → Trash (or hard with `permanent=true`); never hard-deletes on its own |
-| `create_folder`         | non-destructive                      | IMAP CREATE + SUBSCRIBE                       |
-| `delete_folder`         | **destructive**, idempotent          | IMAP DELETE; refuses while it holds messages |
-| `rename_folder`         | non-destructive                      | IMAP RENAME                                   |
+**Legend:** 🟢 only reads · 🟡 changes your mailbox · 🔴 sends mail or deletes
 
-Move-to-Trash uses the same path as a move. A move without native MOVE,
-or a permanent delete, requires UIDPLUS. If a move fails after copying, or
-the server disconnects during a mutation, check both folders before retrying.
+### 📖 Read & search
 
-`delete_folder` asks the server how many messages the folder holds and
-refuses unless the answer is clearly zero. The check and the DELETE are two
-commands (IMAP has no "delete if empty"), so a message delivered into the
-folder between them is deleted with it: stop delivery to a filter target
-before deleting it.
+| | Tool | What it does |
+|---|---|---|
+| 🟢 | `list_accounts` | Accounts you can use (no secrets shown) |
+| 🟢 | `list_folders` | Every folder, with accented names decoded |
+| 🟢 | `list_recent` | Latest messages, paginated; filter by `unread_only` or `since` (`2h`, `1d`, an ISO date) |
+| 🟢 | `search_emails` | Search by from, to, subject, body or any text, accents included (`Reunión`) |
+| 🟢 | `read_email` | Headers and body; attachments optional, as base64 |
+| 🟢 | `download_attachments` | Attachments of one message, filtered by name |
+| 🟢 | `get_thread` | The whole conversation around a message |
 
-### Example — send with attachment + Save-to-Sent
+### ✉️ Write & send
+
+| | Tool | What it does |
+|---|---|---|
+| 🔴 | `send_email` | New message: text, HTML or both, attachments, saved to Sent |
+| 🔴 | `reply_email` | Reply or reply-all, keeping the thread together |
+| 🔴 | `forward_email` | Forward with the original quoted and its attachments re-attached |
+| 🔴 | `send_invite` | Calendar invite with Accept / Decline buttons (`.ics`) |
+| 🟡 | `save_draft` | Save a draft to the Drafts folder |
+
+### 🏷️ Organize
+
+| | Tool | What it does |
+|---|---|---|
+| 🟡 | `mark_read` / `mark_unread` | Toggle read status |
+| 🟡 | `star_email` / `unstar_email` | Toggle the star (flag) |
+| 🟡 | `move_email` | Move to another folder |
+| 🟡 | `copy_email` | Copy to another folder |
+| 🔴 | `delete_email` | Move to Trash, or erase for good with `permanent=true` |
+
+### 📁 Folders
+
+| | Tool | What it does |
+|---|---|---|
+| 🟡 | `create_folder` | Create and subscribe to a folder |
+| 🟡 | `rename_folder` | Rename a folder |
+| 🔴 | `delete_folder` | Delete a folder; refused while it still holds messages |
+
+### 💡 Good to know
+
+* 🔢 **Stable IDs.** Every `uid` is a real IMAP UID, safe to reuse across calls and sessions. Tools take one UID at a time; ranges like `1:*` are refused.
+* 👀 **Reading doesn't mark as read.** `read_email` leaves the message unread; call `mark_read` for that.
+* 📎 **Attachments at a glance.** Listings include `has_attachments` and `attachment_count` without downloading anything. Logos embedded in a signature don't count; `read_email` lists them with `embedded: true`.
+
+<details>
+<summary><b>📎 Example: send a message with attachments</b></summary>
 
 ```json
 {
@@ -197,139 +261,198 @@ before deleting it.
 }
 ```
 
-Attachment shapes accepted:
-- `{"name": "x.bin", "content_base64": "..."}` — inline base64
-- `{"name": "x.txt", "content": "hello", "mime": "text/plain"?}` — inline text
-- `{"path": "/local/file.pdf", "name": "renamed.pdf"?}` — read from disk. Allowed
-  in stdio mode; in HTTP mode **disabled** unless `MCP_ATTACHMENT_DIR` is set, and
-  then only for files under that directory (remote callers must never read the
-  server's own files).
+An attachment can be given three ways:
 
-Total attachment size is capped by `MCP_MAX_ATTACHMENT_MB` (default 25 MB).
+| Shape | Use it for |
+|---|---|
+| `{"name": "x.bin", "content_base64": "..."}` | Any file, as base64 |
+| `{"name": "x.txt", "content": "hello", "mime": "text/plain"}` | Plain text (`mime` is optional) |
+| `{"path": "/local/file.pdf", "name": "renamed.pdf"}` | A file on disk (`name` is optional) |
 
-### Calendar invite times
+Files on disk work in local (stdio) mode. Over HTTP they are **off** unless `MCP_ATTACHMENT_DIR` is set,
+and then only files inside that folder are allowed: remote callers must never read the server's own files.
 
-`send_invite` accepts ISO 8601 with an offset (`2026-10-01T10:00:00-06:00`)
-or a naive `YYYY-MM-DD HH:MM`. Naive times are read in the `timezone` argument
-(IANA name, e.g. `America/Mexico_City`), else `MCP_DEFAULT_TIMEZONE`, else UTC.
+The total size is capped by `MCP_MAX_ATTACHMENT_MB` (default 25 MB).
 
-### Idempotent sends
+</details>
 
-Any of `send_email`, `reply_email`, `forward_email`, `send_invite` accept
-`idempotency_key`. Second call with the same `(caller, key)` within 5
-minutes returns the cached first response (`idempotent_replay: true`) — no
-duplicate delivery on client retries, even when both calls arrive at once.
-Without a key every call sends again, so these tools are annotated
-`idempotentHint: false`.
+<details>
+<summary><b>📅 Calendar invite times</b></summary>
 
-### Partly refused sends
+`send_invite` accepts ISO 8601 with an offset (`2026-10-01T10:00:00-06:00`) or a plain `YYYY-MM-DD HH:MM`.
+A plain time is read in the `timezone` argument (an IANA name such as `America/Mexico_City`),
+else in `MCP_DEFAULT_TIMEZONE`, else in UTC.
 
-If the SMTP server refuses some recipients and accepts the rest, the message
-still goes to the accepted ones: `recipients` lists them and
-`refused_recipients` maps each refused address to the server's reply
-(`550 5.1.1 No such user`). Resending would deliver it twice to the others.
+</details>
+
+<details>
+<summary><b>🔁 Safe retries (idempotent sends)</b></summary>
+
+`send_email`, `reply_email`, `forward_email` and `send_invite` accept an `idempotency_key`. A second call
+with the same key from the same caller within 5 minutes returns the first response
+(`idempotent_replay: true`) instead of sending again, even when both calls arrive at once.
+
+Without a key every call sends again, which is why these tools are marked `idempotentHint: false`.
+
+</details>
+
+<details>
+<summary><b>🚫 When some recipients are refused</b></summary>
+
+If the mail server refuses some recipients and accepts the rest, the message still goes to the accepted ones:
+`recipients` lists them and `refused_recipients` maps each refused address to the server's reply
+(`550 5.1.1 No such user`). Sending again would deliver it twice to the others.
+
 If every recipient is refused, the tool fails and nothing is sent.
 
-### Rate limiting
+</details>
 
-Per-caller sliding window; defaults:
-- **send** bucket (send/reply/forward/invite/draft): 30 requests/min
-- **read** bucket (everything else): 300 requests/min
+<details>
+<summary><b>🧵 How replies and forwards keep the thread</b></summary>
 
-Tune via `MCP_RATE_LIMIT_SEND_PER_MIN` / `MCP_RATE_LIMIT_READ_PER_MIN`.
-When exceeded, the tool returns a structured error with `retry_after_seconds`.
+`reply_email` copies the original `Message-ID` into `In-Reply-To` and appends it to `References`, so mail
+clients group the conversation. It goes to the original `Reply-To` when there is one, else to `From`;
+`reply_all` adds the original To and Cc, minus your own address.
 
-### Reply / forward preserve threading
+`forward_email` adds a `Fwd:` prefix, quotes the original headers and body, and re-attaches the original attachments.
 
-`reply_email` copies the original `Message-ID` into `In-Reply-To` and appends
-it to the original `References`, so mail clients thread correctly. It goes to
-the original `Reply-To` when present (else `From`); `reply_all` adds the
-original To/Cc minus your own address. `forward_email` adds a
-standard `Fwd:` prefix and quotes the original headers + body inline; any
-attachments on the original are re-attached to the forward.
+</details>
 
-### Pick an account (multi-account setup)
+<details>
+<summary><b>🗑️ How moves and deletes stay safe</b></summary>
 
-Every tool accepts an optional `account` param; omit it to use the first
-configured account. In multi-user OAuth mode this field is ignored — the
-account is chosen by the caller's bearer token or SSO email.
+* `delete_email` moves the message to Trash. It never erases on its own: if no Trash folder can be found it
+  stops and leaves the message alone. Erasing for good takes `permanent=true`.
+* A move uses the server's native MOVE when it has one, otherwise COPY plus a cleanup limited to that one UID.
+  A move without native MOVE, and a permanent delete, need the server's UIDPLUS extension.
+* If a move fails after copying, or the connection drops in the middle of a change, check both folders before retrying.
+* `delete_folder` asks the server how many messages the folder holds and refuses unless the answer is clearly zero.
+  The check and the delete are two separate commands (IMAP has no "delete if empty"), so a message delivered in
+  between is deleted with the folder: stop any filter that delivers to a folder before deleting it.
 
-## Run as an HTTP server (LXC / VPS / homelab)
+</details>
 
-By default `cpanel-mail-mcp` runs over **stdio** — your MCP client
-launches it per session. To run it 24/7 as a shared HTTPS endpoint,
-you have two shapes:
+<details>
+<summary><b>⏱️ Rate limits</b></summary>
 
-### Docker / Dokploy + n8n (credentials mode)
+Each caller gets a sliding window:
 
-The image runs in `MCP_AUTH_MODE=credentials`: every request carries the
-mailbox login, so there are no users to register and **no passwords stored
-on the server**. Each n8n credential is one mailbox.
+| Bucket | Tools | Default |
+|---|---|---|
+| **send** | send, reply, forward, invite, draft | 30 / min |
+| **read** | everything else | 300 / min |
 
-IMAP connections, including the credentials check, verify the server's
-certificate chain and hostname using the platform's default trust store.
+Tune with `MCP_RATE_LIMIT_SEND_PER_MIN` and `MCP_RATE_LIMIT_READ_PER_MIN`. Over the limit, the tool returns an
+error with `retry_after_seconds`.
+
+</details>
+
+---
+
+## 🧩 Claude Desktop extension
+
+[`mcpb/`](mcpb/) holds a one-click extension for Claude Desktop. The person installing it types their email
+address, password and mail server; the password is kept encrypted in the system keychain.
+
+```bash
+./mcpb/build.sh        # → dist/cpanel-mail-dmf-<version>.mcpb
+```
+
+Double-click the `.mcpb` file to install it. Build details and Windows troubleshooting are in [mcpb/README.md](mcpb/README.md).
+
+---
+
+## 🌐 Run it as a shared server
+
+By default the server runs over **stdio**: your MCP client starts it for each session. To run it all the time
+as an HTTPS endpoint, pick one of the shapes below. In every shape:
+
+| Endpoint | What it does |
+|---|---|
+| `POST /mcp` | MCP Streamable HTTP transport (needs auth) |
+| `GET /health` | Returns `ok`, for proxy and container health checks |
+
+### 🐳 Docker / Dokploy + n8n
+
+The image runs in **credentials mode**: every request carries the mailbox login, so there are no users to
+register and **no passwords stored on the server**. Each n8n credential is one mailbox.
+
+**1. Start the container**
 
 ```bash
 docker build -t cpanel-mail-mcp .
 docker run -d -p 8080:8080 \
-  -e CPANEL_HOST=mail.tudominio.com \
-  -e MCP_ALLOWED_EMAIL_DOMAINS=tudominio.com \
+  -e CPANEL_HOST=mail.yourdomain.com \
+  -e MCP_ALLOWED_EMAIL_DOMAINS=yourdomain.com \
   cpanel-mail-mcp
+curl -s localhost:8080/health      # → ok
 ```
 
-On **Dokploy**: create an *Application* from this repo with build type
-**Dockerfile**, set the env vars below, and either keep it internal (n8n on the
-same Dokploy reaches it as `http://<app-name>:8080/mcp`) or add a domain.
+Or with Compose: `CPANEL_HOST=mail.yourdomain.com docker compose up -d --build` (see [`docker-compose.yml`](docker-compose.yml)).
 
-| env var                     | required | purpose |
-|-----------------------------|----------|---------|
-| `CPANEL_HOST`               | **yes**  | your IMAP/SMTP server (`CPANEL_IMAP_HOST`/`CPANEL_SMTP_HOST` to split) |
-| `MCP_ALLOWED_EMAIL_DOMAINS` | recommended | comma list of address domains allowed to log in |
-| `MCP_API_KEY`               | if public | extra shared secret, sent as `X-API-Key` |
-| `MCP_CREDENTIAL_CACHE_SECONDS` | no    | how long a verified login is cached (default 600; `0` = off). Only a hash is kept, never the password |
-| `CPANEL_IMAP_PORT` / `CPANEL_SMTP_PORT` / `CPANEL_SENT_FOLDER` / `CPANEL_DRAFTS_FOLDER` / `CPANEL_TRASH_FOLDER` | no | same defaults as the cPanel setup |
+On **Dokploy**, create an *Application* from this repo with build type **Dockerfile** and set the variables below.
+Keep it internal (n8n on the same Dokploy reaches it at `http://<app-name>:8080/mcp`) or give it a domain.
 
-In n8n: **AI Agent → Tool → MCP Client Tool**
+| Variable | Required | What it does |
+|---|---|---|
+| `CPANEL_HOST` | **yes** | Your mail server (use `CPANEL_IMAP_HOST` / `CPANEL_SMTP_HOST` to split them) |
+| `MCP_ALLOWED_EMAIL_DOMAINS` | recommended | Comma-separated domains whose addresses may sign in |
+| `MCP_API_KEY` | if public | Extra shared secret, sent as `X-API-Key` |
+| `MCP_CREDENTIAL_CACHE_SECONDS` | no | How long a verified login is remembered (default `600`, `0` = never). Only a hash is kept, never the password |
+| `CPANEL_IMAP_PORT`, `CPANEL_SMTP_PORT`, `CPANEL_SENT_FOLDER`, `CPANEL_DRAFTS_FOLDER`, `CPANEL_TRASH_FOLDER` | no | Same defaults as the cPanel setup |
 
-* Endpoint: `http://<app-name>:8080/mcp` (internal) or `https://mcp.tudominio.com/mcp`
-* Server Transport: **HTTP Streamable**
-* Authentication: **Multiple Headers Auth** → `X-Email-User` = the mailbox,
-  `X-Email-Password` = its password (plus `X-API-Key` if you set one)
-* Tools to include: **All** (22 tools)
+**2. Connect n8n:** add **AI Agent → Tool → MCP Client Tool** and fill in:
 
-`Authorization: Basic base64(user:password)` works as well. A login is checked
-against IMAP once and cached; wrong passwords are throttled per mailbox (5 per
-15 min) and globally, so the endpoint can't be used to guess passwords.
+| n8n field | Value |
+|---|---|
+| Endpoint | `http://<app-name>:8080/mcp` (internal) or `https://mcp.yourdomain.com/mcp` |
+| Server Transport | **HTTP Streamable** |
+| Authentication | **Multiple Headers Auth**: `X-Email-User` = the mailbox, `X-Email-Password` = its password (plus `X-API-Key` if you set one) |
+| Tools to include | **All** (22 tools) |
 
-### Multi-user (recommended for a team)
+`Authorization: Basic base64(user:password)` works too.
 
-One instance, many users. Each person has their own bearer token, and the
-server enforces that they can only touch their own mailbox. Setup:
+> [!NOTE]
+> The server checks the TLS certificate and host name of your mail server. A login is checked against IMAP once
+> and then cached; wrong passwords are throttled per mailbox (5 per 15 minutes) and overall, so the endpoint
+> can't be used to guess passwords.
+
+### 👥 Team server (multi-user)
+
+One server, many people. Each person gets their own bearer token and can only reach their own mailbox.
+Adding, rotating or removing a user takes effect on the next request, with no restart.
+
+**1. Install** on a Debian or Ubuntu LXC or VM, as root:
 
 ```bash
-# on the server (Debian/Ubuntu LXC as root)
-apt install -y curl      # if not present
+apt install -y curl
 curl -fsSL https://raw.githubusercontent.com/rosauceda/cpanel-mail-mcp/main/deploy/install.sh | bash
-
-# after logging out and back in (so $EMAIL_USERS_FILE is exported):
-systemctl enable --now cpanel-mail-mcp
-
-cpanel-mail-mcp admin add-user --email juan@dominio.com --host mail.dominio.com
-# prompts for password → prints juan's bearer token → hand it to juan
-# (add/rotate/remove take effect on the next request — no restart)
 ```
 
-Each user, in their Claude Code (the URL goes **before** `--header`):
+**2. Start it** (log out and back in first, so `EMAIL_USERS_FILE` is set):
+
+```bash
+systemctl enable --now cpanel-mail-mcp
+```
+
+**3. Add a user.** It asks for the mailbox password and prints that person's token **once**:
+
+```bash
+cpanel-mail-mcp admin add-user --email juan@yourdomain.com --host mail.yourdomain.com
+```
+
+**4. Each person connects** from their own Claude Code. The URL goes **before** `--header`:
+
 ```bash
 claude mcp add --transport http --scope user cpanel-mail \
   https://mcp.yourdomain.com/mcp \
   --header "Authorization: Bearer <THEIR_TOKEN>"
 ```
 
-Full docs, admin CLI, migration, Cloudflare Tunnel example, hardened
-systemd unit → [`deploy/`](deploy/).
+The full guide covers the admin commands, Cloudflare Tunnel, the systemd unit, upgrades and migration:
+[`deploy/README.md`](deploy/README.md).
 
-### Single-tenant (only you)
+### 🔒 Just me (single-tenant)
 
 ```bash
 export MCP_TRANSPORT=streamable-http
@@ -340,82 +463,118 @@ export EMAIL_ACCOUNTS_JSON='[{...one account...}]'   # or EMAIL_ACCOUNTS_FILE
 cpanel-mail-mcp
 ```
 
-Endpoints:
-* `POST /mcp` — MCP Streamable HTTP transport (requires bearer token)
-* `GET  /health` — plain `ok` for reverse-proxy probes
+### 🪪 OAuth 2.1 via Cloudflare Access
 
-### OAuth 2.1 via Cloudflare Access (optional, for MCP clients that require OAuth)
+Optional, on top of the team server, for clients that require OAuth. Cloudflare Access handles the sign-in
+(Google, GitHub or an emailed code), the server checks the resulting token and maps its `email` to an account.
 
-Adds SSO on top of the multi-user mode. Cloudflare Access SaaS OIDC does the
-actual user login (Google / GitHub / Email OTP); the server verifies the
-resulting JWT and maps `email` → account. Also exposes:
+<details>
+<summary><b>Variables and endpoints</b></summary>
 
-* `GET /.well-known/oauth-protected-resource` (RFC 9728) — root and `/mcp` path-suffixed
-* `GET /.well-known/oauth-authorization-server` (RFC 8414) — composed metadata that adds a `registration_endpoint`
-* `POST /register` (RFC 7591 Dynamic Client Registration) — returns the pre-configured CF client credentials so DCR-only clients can register
+| Variable | What it is |
+|---|---|
+| `CF_ACCESS_AUD` | Audience tag / SaaS app Client ID |
+| `CF_ACCESS_OIDC_ISSUER` | Full Cloudflare OIDC issuer URL |
+| `MCP_OAUTH_UPSTREAM_ISSUER` | Same as above; turns on client registration |
+| `MCP_OAUTH_CLIENT_ID` | SaaS app Client ID |
+| `MCP_OAUTH_CLIENT_SECRET` | SaaS app Client Secret |
+| `MCP_RESOURCE_URL` | Public URL of this server |
+
+The server then also exposes:
+
+* `GET /.well-known/oauth-protected-resource` (RFC 9728), at the root and under `/mcp`
+* `GET /.well-known/oauth-authorization-server` (RFC 8414), with a `registration_endpoint` added
+* `POST /register` (RFC 7591 Dynamic Client Registration), which hands out the pre-configured Cloudflare client
 * `WWW-Authenticate: Bearer realm="mcp", resource_metadata="..."` on 401 responses
 
-Env vars to enable:
+If someone's sign-in address differs from their mailbox (signing in as `me@gmail.com` to reach `me@company.com`),
+list it in the account's `sso_emails`.
 
-| var                              | purpose                                    |
-|----------------------------------|--------------------------------------------|
-| `CF_ACCESS_AUD`                  | audience tag / SaaS app Client ID          |
-| `CF_ACCESS_OIDC_ISSUER`          | full CF OIDC issuer URL                    |
-| `MCP_OAUTH_UPSTREAM_ISSUER`      | same as above (enables the DCR proxy)      |
-| `MCP_OAUTH_CLIENT_ID`            | SaaS app Client ID                         |
-| `MCP_OAUTH_CLIENT_SECRET`        | SaaS app Client Secret                     |
-| `MCP_RESOURCE_URL`               | public URL of this server                  |
+</details>
 
-Full setup (CF dashboard config, systemd env file, ingress) →
+Step-by-step setup (Cloudflare dashboard, systemd env file, ingress):
 [`deploy/README.md`](deploy/README.md#cloudflare-access-oidc-optional-but-recommended-for-team-use).
 
-## Client compatibility
+---
 
-| Client                                          | Auth mode                       | Status |
-|-------------------------------------------------|---------------------------------|--------|
-| Claude Code CLI (`claude mcp add --transport http … -H "Authorization: Bearer …"`) | Multi-user bearer                | ✅ Works |
-| Claude Code CLI + OAuth (`--client-id/--client-secret`) | OAuth 2.1 with static credentials | ✅ Works |
-| Anthropic Messages API (`mcp_servers` + `authorization_token`) | Static bearer, no OAuth flow    | ✅ Works |
-| claude.ai Custom Connector (web)                | OAuth 2.1 via CF Access OIDC    | ⚠️ Beta — see below |
+## ✅ Client compatibility
 
-### claude.ai Custom Connector — known issue
+| Client | Sign-in | Status |
+|---|---|---|
+| Claude Code CLI (`--transport http` + bearer header) | Team server token | ✅ Works |
+| Claude Code CLI + OAuth (`--client-id` / `--client-secret`) | OAuth 2.1, static credentials | ✅ Works |
+| Claude Desktop | `.mcpb` extension (local) | ✅ Works |
+| Anthropic Messages API (`mcp_servers` + `authorization_token`) | Static bearer token | ✅ Works |
+| n8n MCP Client Tool | Credentials mode | ✅ Works |
+| claude.ai Custom Connector (web) | OAuth 2.1 via Cloudflare Access | ⚠️ Beta, see below |
 
-Custom Connectors is still marked BETA. Earlier versions (≤0.6.x) exposed a
-single `email` dispatcher tool with a generic `params: dict`; Anthropic's
-frontend rejected the setup with an opaque `ofid_...` reference before
-opening the OAuth browser. In 0.7.0 the surface changed to 22 individually
-typed tools with `outputSchema` and annotations, which may help.
+<details>
+<summary><b>⚠️ claude.ai Custom Connector: known issue</b></summary>
+
+Custom Connectors are still in beta. Up to 0.6.x the server exposed a single dispatcher tool with a generic
+`params: dict`, and the claude.ai setup failed with an opaque `ofid_...` reference before the OAuth window opened.
+Since 0.7.0 there are 22 separately typed tools with output schemas and hints, which may help.
 
 If setup still fails:
 
-* Fill in the **OAuth Client ID** and **Secreto del cliente OAuth** fields
-  from your CF Access SaaS app manually (leaving them empty relies on DCR,
-  which we proxy but Claude's frontend may still fail on).
-* Contact Anthropic support with the exact `ofid_...` reference from the
-  error toast — only they can look up what specifically failed.
-* Meanwhile use the Claude Code CLI (works fully) or the Messages API with
-  a static `authorization_token`.
+* Fill in the **OAuth Client ID** and **OAuth Client Secret** fields with your Cloudflare Access SaaS app's values.
+  Leaving them empty relies on client registration, which this server proxies but the claude.ai setup may still fail on.
+* Send the exact `ofid_...` reference from the error to Anthropic support: only they can see what failed.
+* Meanwhile, use the Claude Code CLI or the Messages API with a static `authorization_token`.
 
-## Send gate (recommended when an agent has this tool)
+</details>
 
-Prevent accidental sends by requiring a shared secret:
+---
+
+## 🛡️ Safety & security
+
+**Send gate.** Recommended whenever an agent has this tool. Set a code:
 
 ```bash
 export EMAIL_SEND_CONFIRMATION_CODE=please-send
 ```
 
-Every `send` / `send_invite` call must include `confirm: "please-send"` in
-params, or the server refuses.
+From then on, `send_email`, `reply_email`, `forward_email` and `send_invite` refuse to send unless the call
+includes `confirm: "please-send"`.
 
-## Security notes
+**Good habits:**
 
-* `.env` is git-ignored. Never commit it.
-* Prefer a **dedicated mailbox** (e.g. `mcp@yourdomain.com`) with a small quota.
-* If your provider supports **app passwords** (Gmail, Fastmail, iCloud), use one
-  instead of your primary password.
-* MCP env vars end up in `~/.claude.json` on your machine — treat that file
-  like a keychain.
+* 🙈 `.env` is git-ignored. Never commit it.
+* 📮 Prefer a **dedicated mailbox** (e.g. `mcp@yourdomain.com`) with a small quota.
+* 🔑 Where your provider offers **app passwords** (Gmail, Fastmail, iCloud), use one instead of your main password.
+* 🗝️ Env vars passed to `claude mcp add` end up in `~/.claude.json`: treat that file like a keychain.
 
-## License
+Found a vulnerability? Please report it privately, as described in [SECURITY.md](SECURITY.md).
 
-MIT — see [LICENSE](LICENSE).
+---
+
+## 🩺 Troubleshooting
+
+| Symptom | What to try |
+|---|---|
+| **Login fails** on Gmail, Fastmail or iCloud | Use an app password, not your normal one. Gmail needs 2-Step Verification turned on first. |
+| **Mail is sent but missing from Sent** | The reply shows `saved_to_sent` with an error. Set `sent_folder` (`CPANEL_SENT_FOLDER`) to the real name: `INBOX.Sent` on cPanel. Ask for your folder list if unsure. |
+| **SMTP connection hangs or fails** | Match the port to the provider: `465` for SSL, `587` for STARTTLS. |
+| **`send blocked by EMAIL_SEND_CONFIRMATION_CODE gate`** | The send gate is on: pass `confirm` with the code. |
+| **`HTTP mode needs auth`** at startup | Choose a sign-in mode: `MCP_AUTH_MODE=credentials`, `EMAIL_USERS_FILE` (team) or `MCP_AUTH_TOKEN` (just you). |
+| **`claude mcp add` with `--header` fails** | Put the server URL before `--header`: the flag takes several values and swallows what follows it. |
+| **A tool says to retry later** | You hit the rate limit: wait `retry_after_seconds`. |
+| **"Windows blocked one of its components"** (Desktop extension) | Smart App Control or a company policy blocks the extension's libraries. See [mcpb/README.md](mcpb/README.md). |
+
+---
+
+## 🛠️ Development
+
+```bash
+git clone https://github.com/rosauceda/cpanel-mail-mcp
+cd cpanel-mail-mcp
+python -m venv .venv && source .venv/bin/activate
+pip install -e . pytest
+cp .env.example .env         # then fill it in
+cpanel-mail-mcp              # runs the stdio server (or: python -m cpanel_mail_mcp)
+pytest                       # runs the test suite
+```
+
+## 📄 License
+
+MIT. See [LICENSE](LICENSE).
