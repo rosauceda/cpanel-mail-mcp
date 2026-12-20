@@ -19,19 +19,35 @@ Cloudflare app after upgrading: earlier versions handed it out.
   `uidvalidity`, and the 12 tools that take a UID accept it back: when the
   folder's value differs, they fail with `uidvalidity_changed` and do nothing.
   Without it, the server compares with the last value it handed out for that
-  folder of that mailbox.
+  folder of that mailbox. That value is remembered only once a listing has
+  succeeded, and a call that passes its own value never replaces it. When a
+  value is expected and the server doesn't report one, the call fails with
+  `uidvalidity_unknown`.
 
 ### Fixed
+- **OAuth clients that check the authorization server's issuer can sign in.**
+  The protected-resource metadata names this server as the authorization
+  server, but the metadata served here gave Cloudflare's URL as `issuer`.
+  RFC 8414 §3.3 requires them to match, and the MCP SDK (1.30) stops with
+  "Authorization server metadata issuer mismatch". The `issuer` is now this
+  server's URL; the access tokens are still Cloudflare's JWTs, checked here
+  against Cloudflare's issuer.
+
 - **A retried send with an `idempotency_key` can no longer go out twice.**
   When the first attempt failed while a retry was waiting, the key's lock was
   dropped as the waiting retry was being woken, and a later retry with the
-  same key got a fresh lock and sent beside it. The lock now stays until no
-  call holds or waits for it.
+  same key got a fresh lock and sent beside it. And when the call was
+  cancelled after SMTP had taken the message, its result was never stored, so
+  a retry sent it again. The send now runs in a task of its own that stores
+  its result when it ends, even if the call that started it is gone, and
+  calls with the same key wait for it and replay that result.
 - **The flag tools no longer report a change they can't confirm.** After the
   STORE, the flags are read back; that read's reply was ignored, so the tools
-  returned `ok: true` when the server refused it or when another client had
-  just expunged the message (UID STORE on a missing UID answers OK). They now
-  fail with `flags_unconfirmed` or `message_not_found`.
+  returned `ok: true` when the server refused it, when the reply had no FLAGS,
+  when the flags read back contradicted the change, or when another client
+  had just expunged the message (UID STORE on a missing UID answers OK). They
+  now fail with `flags_unconfirmed`, `flags_not_applied` or
+  `message_not_found`.
 - **Replying to or forwarding a message with a long subject works.** Mail
   servers fold long headers onto several lines. The subject kept the line
   break, Python refused to build a header with it, and `reply_email` and

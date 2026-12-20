@@ -87,6 +87,17 @@ class UidValidityChanged(ToolError):
         )
 
 
+class UidValidityUnknown(ToolError):
+    def __init__(self, folder: str, expected: str) -> None:
+        super().__init__(
+            f"the server did not report folder {folder!r}'s UIDVALIDITY, so it can't confirm "
+            f"the UID still belongs to the message it named (expected {expected})",
+            hint=f"Nothing was done. List or search {folder!r} again to get current UIDs.",
+            code="uidvalidity_unknown",
+            context={"folder": folder, "expected": expected},
+        )
+
+
 class InvalidField(ToolError):
     def __init__(self, field: str, allowed: list[str]) -> None:
         super().__init__(

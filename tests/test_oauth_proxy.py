@@ -105,6 +105,20 @@ def test_metadata_points_the_token_exchange_at_us(proxy):
     assert SECRET not in json.dumps(meta)
 
 
+def test_metadata_issuer_is_the_server_clients_discovered(proxy):
+    # The protected-resource metadata names this server as the authorization
+    # server, so RFC 8414 §3.3 needs that same URL as `issuer`. Check it the
+    # way the MCP SDK does.
+    from mcp.client.auth.utils import validate_metadata_issuer
+    from mcp.shared.auth import OAuthMetadata
+
+    app = server.WellKnownASGI(None, resource_url="https://mcp.example.com",
+                               authorization_servers=[], proxy=proxy)
+    [advertised] = json.loads(app._prm_body)["authorization_servers"]
+    meta = OAuthMetadata.model_validate_json(proxy.composed_metadata())
+    validate_metadata_issuer(meta, advertised)
+
+
 def test_code_exchange_reaches_cf_with_the_secret(proxy, upstream):
     calls, _ = upstream
     status, headers, body = token(proxy, grant_type="authorization_code", code="c1",

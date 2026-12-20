@@ -159,7 +159,30 @@ def test_idempotency_holds_after_a_failed_first_attempt(env):
     assert isinstance(first, RuntimeError)
     assert len(sends) == 1
     assert (retry.idempotent_replay, late.idempotent_replay) == (False, True)
-    assert server._idem_locks == {}
+    assert server._idem_inflight == {}
+
+
+def test_idempotency_holds_when_the_caller_is_cancelled_mid_send(env):
+    # SMTP has accepted the message and it is being saved to Sent when the
+    # caller's task is cancelled; a retry with the key must replay, not send.
+    sends = []
+
+    async def send():
+        sends.append(1)
+        await asyncio.sleep(0.1)
+        return {"ok": True, "account": "me", "recipients": ["z@x.com"], "message_id": "<m@x>"}
+
+    async def scenario():
+        first = asyncio.create_task(server._send_once("me", "k", send))
+        await asyncio.sleep(0.03)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        return await server._send_once("me", "k", send)
+
+    retry = asyncio.run(scenario())
+    assert len(sends) == 1 and retry.idempotent_replay is True
+    assert server._idem_inflight == {}
 
 
 def test_idempotency_key_is_scoped_to_the_account(env, monkeypatch):

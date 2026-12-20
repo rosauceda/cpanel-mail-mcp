@@ -677,11 +677,91 @@ def test_caller_value_from_a_newer_listing_beats_the_remembered_one(server):
     assert imap_ops.read_email(_acct(), "1", "Archive", uidvalidity=fresh)["subject"] == "new"
 
 
-def test_server_without_uidvalidity_is_not_blocked(server, monkeypatch):
+def test_server_without_uidvalidity_cannot_confirm_an_expected_one(server, monkeypatch):
     _seed(server)
     monkeypatch.setattr(imap_ops, "_uidvalidity", lambda m: None)
     assert imap_ops.list_recent(_acct(), "INBOX")["uidvalidity"] is None
-    assert imap_ops.read_email(_acct(), "3", "INBOX", uidvalidity="7")["uid"] == "3"
+    assert imap_ops.read_email(_acct(), "3", "INBOX")["uid"] == "3"  # nothing expected
+    with pytest.raises(ToolError) as ei:
+        imap_ops.mark_read(_acct(), "3", "INBOX", uidvalidity="7")
+    assert ei.value.code == "uidvalidity_unknown"
+    assert server.get("INBOX", 3).flags == set()
+
+
+def test_server_dropping_uidvalidity_cannot_confirm_the_remembered_one(server, monkeypatch):
+    _seed(server)
+    imap_ops.list_recent(_acct(), "INBOX")
+    monkeypatch.setattr(imap_ops, "_uidvalidity", lambda m: None)
+    with pytest.raises(ToolError) as ei:
+        imap_ops.move_message(_acct(), "3", "INBOX", "INBOX")
+    assert ei.value.code == "uidvalidity_unknown"
+
+
+def test_failed_listing_does_not_vouch_for_old_uids(server):
+    server.add_folder("Archive")
+    server.add("Archive", _mail("old"), uid=1)
+    imap_ops.list_recent(_acct(), "Archive")
+    _recreate(server, "Archive")
+    server.add("Archive", _mail("someone else's"), uid=1)
+    server.utf8_search = False  # the next search fails after selecting the folder
+    with pytest.raises(RuntimeError):
+        imap_ops.search(_acct(), "Reunión", "SUBJECT", "Archive")
+    with pytest.raises(UidValidityChanged):  # the caller never got the new UIDs
+        imap_ops.move_message(_acct(), "1", "Archive", "INBOX")
+    assert server.uids("Archive") == [1] and server.uids("INBOX") == []
+
+
+def test_a_call_that_passes_uidvalidity_does_not_vouch_for_others(server):
+    server.add_folder("Archive")
+    imap_ops.list_recent(_acct(), "Archive")
+    _recreate(server, "Archive")
+    server.add("Archive", _mail("new"), uid=1)
+    fresh = str(server.folders["Archive"].uidvalidity)
+    imap_ops.read_email(_acct(), "1", "Archive", uidvalidity=fresh)
+    with pytest.raises(UidValidityChanged):  # a UID from the old listing, no value passed
+        imap_ops.mark_read(_acct(), "1", "Archive")
+
+
+def test_flags_reply_without_flags_is_not_ok(server, monkeypatch):
+    _seed(server)
+    fetch = FakeIMAP._uid_fetch
+
+    def no_flags(self, args, literal):
+        if args[1].upper() == "(UID FLAGS)":
+            return "OK", [f"2 (UID {args[0]})".encode()]
+        return fetch(self, args, literal)
+
+    monkeypatch.setattr(FakeIMAP, "_uid_fetch", no_flags)
+    with pytest.raises(ToolError) as ei:
+        imap_ops.star(_acct(), "7", "INBOX")
+    assert ei.value.code == "flags_unconfirmed"
+
+
+@pytest.mark.parametrize("op, uid", [(imap_ops.mark_read, "3"), (imap_ops.mark_unread, "7"),
+                                     (imap_ops.star, "3"), (imap_ops.unstar, "3")])
+def test_store_that_changed_nothing_is_not_ok(server, monkeypatch, op, uid):
+    _seed(server)
+    server.get("INBOX", 3).flags.add("\\Flagged")
+    monkeypatch.setattr(FakeIMAP, "_uid_store", lambda self, args, literal: ("OK", [None]))
+    if op is imap_ops.star:
+        server.get("INBOX", 3).flags.discard("\\Flagged")
+    with pytest.raises(ToolError) as ei:
+        op(_acct(), uid, "INBOX")
+    assert ei.value.code == "flags_not_applied"
+
+
+def test_flag_check_ignores_case(server, monkeypatch):
+    _seed(server)
+    store = FakeIMAP._uid_store
+
+    def upper(self, args, literal):  # a server that reports system flags in capitals
+        out = store(self, args, literal)
+        for m in self.selected.messages:
+            m.flags = {f.upper() for f in m.flags}
+        return out
+
+    monkeypatch.setattr(FakeIMAP, "_uid_store", upper)
+    assert imap_ops.mark_read(_acct(), "3", "INBOX")["flags_after"] == ["\\SEEN"]
 
 
 def test_remembered_uidvalidity_is_per_mailbox(server):

@@ -414,35 +414,49 @@ def _deliver(a: Account, save_to_sent: bool | None, send_fn: Callable[[], dict])
     }
 
 
-# (caller, account, key) → [lock, calls holding or waiting for it]
-_idem_locks: dict[tuple[str, str, str], list] = {}
+# (caller, account, key) → the send running for it
+_idem_inflight: dict[tuple[str, str, str], asyncio.Task] = {}
 
 
 async def _send_once(account: str, key: str | None,
                      do_send: Callable[[], Awaitable[dict]]) -> SendResult:
     """Run `do_send` at most once per (caller, account, idempotency_key) within
-    the TTL, including when two identical calls arrive concurrently."""
+    the TTL, including when two identical calls arrive concurrently and when
+    the call that started the send is cancelled before it finishes."""
     if not key:
         return SendResult(**await do_send())
     identity = _identity()
     lk = (identity, account, key)
-    # The lock is dropped only when no call holds or waits for it. Checking
-    # `lock.locked()` instead drops it while a waiter is being woken, and a
-    # later call then gets a fresh lock and sends beside that waiter.
-    entry = _idem_locks.setdefault(lk, [asyncio.Lock(), 0])
-    entry[1] += 1
-    try:
-        async with entry[0]:
-            cached = idempotency.store.get(identity, key, account)
-            if cached:
-                return SendResult(**cached, idempotent_replay=True)
-            payload = await do_send()
-            idempotency.store.put(identity, key, payload, account)
-            return SendResult(**payload)
-    finally:
-        entry[1] -= 1
-        if entry[1] == 0:
-            _idem_locks.pop(lk, None)
+    while True:
+        cached = idempotency.store.get(identity, key, account)
+        if cached:
+            return SendResult(**cached, idempotent_replay=True)
+        running = _idem_inflight.get(lk)
+        if running is None:
+            break
+        try:  # another call is sending with this key: wait, then replay its result
+            await asyncio.shield(running)
+        except asyncio.CancelledError:
+            if not running.cancelled():
+                raise  # this call was cancelled; the send goes on without it
+        except Exception:
+            pass  # that send failed (or was itself cancelled): try again below
+
+    # The send runs in a task of its own that stores its result when it ends.
+    # Cancelling this call (shield) doesn't stop it: once SMTP has taken the
+    # message it goes out anyway, so the result must still reach the store,
+    # and retries wait for it in `_idem_inflight` instead of sending again.
+    task = asyncio.ensure_future(do_send())
+
+    def finished(t: asyncio.Task) -> None:
+        if _idem_inflight.get(lk) is t:
+            del _idem_inflight[lk]
+        if not t.cancelled() and t.exception() is None:
+            idempotency.store.put(identity, key, t.result(), account)
+
+    _idem_inflight[lk] = task
+    task.add_done_callback(finished)  # runs before any waiter resumes
+    return SendResult(**await asyncio.shield(task))
 
 
 Attachments = Annotated[

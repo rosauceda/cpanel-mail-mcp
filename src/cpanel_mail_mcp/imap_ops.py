@@ -39,6 +39,7 @@ from .errors import (
     ToolError,
     TrashNotFound,
     UidValidityChanged,
+    UidValidityUnknown,
 )
 
 _LIST_RE = re.compile(
@@ -138,9 +139,12 @@ def _mailbox_key(a: Account, folder: str) -> tuple[str, str, str]:
     return (a.imap_host.lower(), a.user.lower(), folder)
 
 
-def _remember_uidvalidity(a: Account, folder: str, value: str) -> None:
+def _remember_uidvalidity(a: Account, folder: str, value: str | None) -> None:
     key = _mailbox_key(a, folder)
     with _uidvalidity_lock:
+        if value is None:  # UIDs went out without one: nothing to hold them to
+            _uidvalidity_seen.pop(key, None)
+            return
         _uidvalidity_seen[key] = value
         _uidvalidity_seen.move_to_end(key)
         while len(_uidvalidity_seen) > _UIDVALIDITY_MAX:
@@ -161,31 +165,34 @@ def _uidvalidity(m: imaplib.IMAP4_SSL) -> str | None:
 
 
 def _select_listing(m: imaplib.IMAP4_SSL, a: Account, folder: str) -> str | None:
-    """EXAMINE a folder whose UIDs this call hands out; remember its UIDVALIDITY."""
+    """EXAMINE a folder whose UIDs this call hands out. The caller remembers
+    the UIDVALIDITY (`_remember_uidvalidity`) only once the UIDs are on their
+    way back: a call that fails after this must not vouch for old UIDs."""
     _select(m, folder, a.name, readonly=True)
-    current = _uidvalidity(m)
-    if current is not None:
-        _remember_uidvalidity(a, folder, current)
-    return current
+    return _uidvalidity(m)
 
 
 def _select_for_uid(m: imaplib.IMAP4_SSL, a: Account, folder: str, expected: str | None,
                     readonly: bool = False) -> str | None:
     """SELECT/EXAMINE a folder to act on one of its UIDs. Refuses when its
     UIDVALIDITY differs from `expected` or, without it, from the value last
-    handed out for this folder: the UID may now name another message."""
+    handed out for this folder: the UID may now name another message. Also
+    refuses when a value is expected and the server doesn't report one."""
     _select(m, folder, a.name, readonly=readonly)
     current = _uidvalidity(m)
-    if current is None:  # the server didn't say; nothing to compare
+    with _uidvalidity_lock:
+        remembered = _uidvalidity_seen.get(_mailbox_key(a, folder))
+    want = check_uid(expected, "uidvalidity") if expected is not None else remembered
+    if current is None:
+        if want is not None:
+            raise UidValidityUnknown(folder, want)
         return None
-    if expected is not None:
-        expected = check_uid(expected, "uidvalidity")
-    else:
-        with _uidvalidity_lock:
-            expected = _uidvalidity_seen.get(_mailbox_key(a, folder))
-    if expected is not None and expected != current:
-        raise UidValidityChanged(folder, expected, current)
-    _remember_uidvalidity(a, folder, current)
+    if want is not None and want != current:
+        raise UidValidityChanged(folder, want, current)
+    if remembered is None:
+        # First sighting. A caller's own value never replaces a remembered one:
+        # it vouches for that caller's UIDs, not for older ones held elsewhere.
+        _remember_uidvalidity(a, folder, current)
     return current
 
 
@@ -264,6 +271,7 @@ def _parse_fetch(data) -> dict[str, dict]:
         out[um.group(1).decode()] = {
             "body": body,
             "flags": fm.group(1).decode(errors="replace").split() if fm else [],
+            "has_flags": fm is not None,
             "internaldate": _parse_internaldate(im.group(1).decode()) if im else None,
         }
     return out
@@ -534,17 +542,17 @@ def _fetch_flags(m: imaplib.IMAP4_SSL, uid: str, folder: str) -> list[str]:
         status, data = m.uid("FETCH", uid, "(UID FLAGS)")
     except imaplib.IMAP4.error as e:  # imaplib raises on a BAD reply
         status, data = "BAD", [str(e).encode()]
-    if status != "OK":
+    p = _parse_fetch(data).get(uid) if status == "OK" else None
+    if status == "OK" and not p:
+        raise MessageNotFound(uid, folder)
+    if not p or not p["has_flags"]:
         raise ToolError(
             f"could not read the flags of uid {uid} in {folder!r} after changing them: "
-            f"{status} {_detail(data)}",
+            f"{status} {_detail(data) or 'no FLAGS in the reply'}",
             hint="The change may or may not have been applied; read the message again "
                  "to check its flags.",
             code="flags_unconfirmed",
         )
-    p = _parse_fetch(data).get(uid)
-    if not p:
-        raise MessageNotFound(uid, folder)
     return p["flags"]
 
 
@@ -625,7 +633,9 @@ def list_recent(a: Account, folder: str = "INBOX", limit: int = 20,
             cutoff = int(check_uid(cursor, "cursor"))
             uids = [u for u in uids if int(u) < cutoff]
         page, more = _newest_since(m, uids[::-1], since_dt, limit)
-        return {"messages": _fetch_summaries(m, page),
+        messages = _fetch_summaries(m, page)
+        _remember_uidvalidity(a, folder, uidvalidity)
+        return {"messages": messages,
                 "next_cursor": page[-1] if more and page else None,
                 "uidvalidity": uidvalidity}
 
@@ -651,7 +661,9 @@ def search(
         extra = _filter_criteria(unread_only, since_dt)
         uids = sorted(_uid_search_text(m, field_up, query, extra), key=int)
         page, _ = _newest_since(m, uids[::-1], since_dt, limit)
-        return {"results": _fetch_summaries(m, page), "uidvalidity": uidvalidity}
+        results = _fetch_summaries(m, page)
+        _remember_uidvalidity(a, folder, uidvalidity)
+        return {"results": results, "uidvalidity": uidvalidity}
 
 
 _MESSAGE_TYPES = ("message/rfc822", "message/global")
@@ -929,8 +941,20 @@ def set_flags(a: Account, uid: str, folder: str, add: list[str] | None = None,
             _store(m, uid, "+FLAGS.SILENT", add, folder)
         if remove:
             _store(m, uid, "-FLAGS.SILENT", remove, folder)
+        after = _fetch_flags(m, uid, folder)
+        have = {f.lower() for f in after}  # system flags are case-insensitive
+        wrong = [f for f in add or [] if f.lower() not in have] + \
+                [f for f in remove or [] if f.lower() in have]
+        if wrong:
+            raise ToolError(
+                f"the server accepted the change but uid {uid} in {folder!r} still has the "
+                f"wrong state for {' '.join(wrong)} (flags now: {' '.join(after) or 'none'})",
+                hint="The server may not keep this flag on this folder, or another client "
+                     "changed it at the same time. Read the message again before retrying.",
+                code="flags_not_applied",
+            )
         return {"ok": True, "account": a.name, "uid": uid, "folder": folder,
-                "flags_after": _fetch_flags(m, uid, folder)}
+                "flags_after": after}
 
 
 def mark_read(a: Account, uid: str, folder: str = "INBOX", uidvalidity: str | None = None) -> dict:

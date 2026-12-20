@@ -521,6 +521,9 @@ Custom Connectors are still in beta. Up to 0.6.x the server exposed a single dis
 `params: dict`, and the claude.ai setup failed with an opaque `ofid_...` reference before the OAuth window opened.
 Since 0.7.0 there are 22 separately typed tools with output schemas and hints, which may help.
 
+Up to 0.7.4 the OAuth metadata also gave Cloudflare's URL as `issuer` instead of this server's, which clients
+that follow RFC 8414 refuse. That may be what broke the setup; 0.7.5 fixes it.
+
 If setup still fails:
 
 * Fill in the **OAuth Client ID** and **OAuth Client Secret** fields with your Cloudflare Access SaaS app's values.

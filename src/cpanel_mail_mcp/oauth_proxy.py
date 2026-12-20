@@ -124,10 +124,12 @@ class OAuthProxy:
     def composed_metadata(self) -> bytes:
         """Return the AS metadata JSON we advertise to MCP clients.
 
-        Critical: `issuer` MUST match the `iss` claim CF puts in the JWTs
-        it signs — MCP clients (Claude Connectors) reject tokens whose iss
-        doesn't match the AS issuer they discovered. So we advertise CF's
-        issuer even though we serve the metadata document ourselves.
+        `issuer` is this server: the protected-resource metadata names it
+        as the authorization server, and RFC 8414 §3.3 requires the metadata
+        found there to carry that same identifier (the MCP SDK refuses
+        anything else with "issuer mismatch"). The access tokens are still
+        CF's JWTs with CF's `iss`; clients treat them as opaque, and this
+        server checks that `iss` itself (`cf_access`).
         `registration_endpoint` and `token_endpoint` point to us: DCR
         clients register as public clients, and the code exchange goes
         through us so that we, not the client, add the client secret.
@@ -136,7 +138,7 @@ class OAuthProxy:
             return self._composed_cache
         u = self._fetch_upstream()
         meta = {
-            "issuer": self.upstream_issuer,
+            "issuer": self.resource_url,
             "authorization_endpoint": u.get("authorization_endpoint"),
             "token_endpoint": f"{self.resource_url}/token",
             "jwks_uri": u.get("jwks_uri"),
