@@ -166,7 +166,8 @@ UidValidity = Annotated[
     Field(pattern=r"^[1-9][0-9]{0,9}$",
           description="The folder's `uidvalidity` from the call that gave you this UID. If the "
                       "folder was recreated since, the call fails instead of acting on another "
-                      "message. Omit to check against the value this server last handed out."),
+                      "message. Omit to check against the value the folder had when this "
+                      "server handed out this UID."),
     BeforeValidator(_coerce_uid),
 ]
 SourceUidValidity = Annotated[
@@ -174,8 +175,8 @@ SourceUidValidity = Annotated[
     Field(pattern=r"^[1-9][0-9]{0,9}$",
           description="The source folder's `uidvalidity` from the call that gave you this UID. "
                       "If the folder was recreated since, the call fails instead of acting on "
-                      "another message. Omit to check against the value this server last "
-                      "handed out."),
+                      "another message. Omit to check against the value the folder had when "
+                      "this server handed out this UID."),
     BeforeValidator(_coerce_uid),
 ]
 AccountParam = Annotated[
@@ -432,7 +433,10 @@ async def _send_once(account: str, key: str | None,
         if cached:
             return SendResult(**cached, idempotent_replay=True)
         running = _idem_inflight.get(lk)
-        if running is None:
+        # A finished send has already stored its result and left
+        # `_idem_inflight` (see `send_and_store`); a finished one still listed
+        # failed. Awaiting it again would return without yielding and spin.
+        if running is None or running.done():
             break
         try:  # another call is sending with this key: wait, then replay its result
             await asyncio.shield(running)
@@ -442,20 +446,23 @@ async def _send_once(account: str, key: str | None,
         except Exception:
             pass  # that send failed (or was itself cancelled): try again below
 
-    # The send runs in a task of its own that stores its result when it ends.
-    # Cancelling this call (shield) doesn't stop it: once SMTP has taken the
-    # message it goes out anyway, so the result must still reach the store,
-    # and retries wait for it in `_idem_inflight` instead of sending again.
-    task = asyncio.ensure_future(do_send())
+    # The send runs in a task of its own, which stores its result and leaves
+    # `_idem_inflight` before it ends. Cancelling this call (shield) doesn't
+    # stop it: once SMTP has taken the message it goes out anyway, so the
+    # result must still reach the store, and retries wait for the task
+    # instead of sending again.
+    async def send_and_store() -> dict:
+        try:
+            payload = await do_send()
+            idempotency.store.put(identity, key, payload, account)
+            return payload
+        finally:
+            _idem_inflight.pop(lk, None)
 
-    def finished(t: asyncio.Task) -> None:
-        if _idem_inflight.get(lk) is t:
-            del _idem_inflight[lk]
-        if not t.cancelled() and t.exception() is None:
-            idempotency.store.put(identity, key, t.result(), account)
-
+    task = asyncio.ensure_future(send_and_store())
     _idem_inflight[lk] = task
-    task.add_done_callback(finished)  # runs before any waiter resumes
+    # If every caller is gone, nobody reads a failure; don't log it as lost.
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
     return SendResult(**await asyncio.shield(task))
 
 

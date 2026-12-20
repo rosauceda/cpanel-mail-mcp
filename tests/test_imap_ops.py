@@ -670,6 +670,7 @@ def test_uidvalidity_passed_by_the_caller_is_checked(server):
 
 def test_caller_value_from_a_newer_listing_beats_the_remembered_one(server):
     server.add_folder("Archive")
+    server.add("Archive", _mail("old"), uid=1)
     imap_ops.list_recent(_acct(), "Archive")
     _recreate(server, "Archive")
     server.add("Archive", _mail("new"), uid=1)
@@ -713,13 +714,66 @@ def test_failed_listing_does_not_vouch_for_old_uids(server):
 
 def test_a_call_that_passes_uidvalidity_does_not_vouch_for_others(server):
     server.add_folder("Archive")
+    server.add("Archive", _mail("old"), uid=1)
     imap_ops.list_recent(_acct(), "Archive")
     _recreate(server, "Archive")
     server.add("Archive", _mail("new"), uid=1)
     fresh = str(server.folders["Archive"].uidvalidity)
     imap_ops.read_email(_acct(), "1", "Archive", uidvalidity=fresh)
+    imap_ops.get_thread(_acct(), "1", "Archive", uidvalidity=fresh)
     with pytest.raises(UidValidityChanged):  # a UID from the old listing, no value passed
         imap_ops.mark_read(_acct(), "1", "Archive")
+    assert server.get("Archive", 1).flags == set()
+
+
+def test_empty_search_does_not_vouch_for_old_uids(server):
+    server.add_folder("Archive")
+    server.add("Archive", _mail("old"), uid=7)
+    assert [x["uid"] for x in imap_ops.list_recent(_acct(), "Archive")["messages"]] == ["7"]
+    _recreate(server, "Archive")
+    server.add("Archive", _mail("someone else's"), uid=7)
+    assert imap_ops.search(_acct(), "nothing matches", "SUBJECT", "Archive")["results"] == []
+    with pytest.raises(UidValidityChanged):
+        imap_ops.move_message(_acct(), "7", "Archive", "INBOX")
+    assert server.uids("Archive") == [7] and server.uids("INBOX") == []
+
+
+def test_listing_other_uids_does_not_vouch_for_old_ones(server):
+    server.add_folder("Archive")
+    server.add("Archive", _mail("old"), uid=7)
+    imap_ops.list_recent(_acct(), "Archive")
+    _recreate(server, "Archive")
+    server.add("Archive", _mail("fresh"), uid=2)
+    server.add("Archive", _mail("someone else's"), uid=7)
+    hits = imap_ops.search(_acct(), "fresh", "SUBJECT", "Archive")["results"]
+    assert [x["uid"] for x in hits] == ["2"]
+    with pytest.raises(UidValidityChanged):  # 7 came from the old listing
+        imap_ops.delete_message(_acct(), "7", "Archive", permanent=True)
+    imap_ops.mark_read(_acct(), "2", "Archive")  # 2 came from the new one
+    assert server.uids("Archive") == [2, 7] and "\\Seen" in server.get("Archive", 2).flags
+
+
+def test_uid_read_without_a_listing_is_held_to_that_folder(server):
+    server.add_folder("Archive")
+    server.add("Archive", _mail("old"), uid=1)
+    imap_ops.read_email(_acct(), "1", "Archive")  # UID known from elsewhere
+    _recreate(server, "Archive")
+    server.add("Archive", _mail("someone else's"), uid=1)
+    with pytest.raises(UidValidityChanged):
+        imap_ops.star(_acct(), "1", "Archive")
+
+
+def test_thread_vouches_for_the_uids_it_returns(server):
+    server.add_folder("Archive")
+    server.add("Archive", _mail("root", msgid="<r@x>"), uid=1)
+    server.add("Archive", _mail("Re: root", msgid="<c@x>", extra="In-Reply-To: <r@x>\n"), uid=2)
+    uids = [x["uid"] for x in imap_ops.get_thread(_acct(), "1", "Archive")["messages"]]
+    assert uids == ["1", "2"]
+    _recreate(server, "Archive")
+    server.add("Archive", _mail("a"), uid=1)
+    server.add("Archive", _mail("someone else's"), uid=2)
+    with pytest.raises(UidValidityChanged):
+        imap_ops.mark_read(_acct(), "2", "Archive")
 
 
 def test_flags_reply_without_flags_is_not_ok(server, monkeypatch):

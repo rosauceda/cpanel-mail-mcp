@@ -185,6 +185,55 @@ def test_idempotency_holds_when_the_caller_is_cancelled_mid_send(env):
     assert server._idem_inflight == {}
 
 
+@pytest.mark.parametrize("first_send", ["ok", "fails"])
+def test_retry_never_spins_on_a_send_that_just_finished(env, first_send):
+    # A retry can look at the running send after it has finished but before
+    # anything else ran. Awaiting a finished task doesn't yield, so a loop
+    # that keeps finding it there blocks the whole event loop.
+    import threading
+
+    sends = []
+
+    async def send():
+        sends.append(1)
+        return {"ok": True, "account": "me", "recipients": ["z@x.com"], "message_id": "<m@x>"}
+
+    async def scenario():
+        async def first():
+            if first_send == "fails":
+                raise RuntimeError("SMTP down")
+            return await send()
+
+        finished = asyncio.ensure_future(first())
+        await asyncio.sleep(0)
+        assert finished.done()
+        server._idem_inflight[("local", "me", "k")] = finished  # as if no one had cleaned up
+        return await server._send_once("me", "k", send)
+
+    out: list = []
+    t = threading.Thread(target=lambda: out.append(asyncio.run(scenario())), daemon=True)
+    t.start()
+    t.join(timeout=5)
+    assert not t.is_alive(), "the event loop is stuck"
+    assert out[0].ok and server._idem_inflight == {}
+
+
+def test_concurrent_retries_of_an_instant_send_send_once(env):
+    sends = []
+
+    async def send():  # finishes without ever yielding
+        sends.append(1)
+        return {"ok": True, "account": "me", "recipients": ["z@x.com"], "message_id": "<m@x>"}
+
+    async def scenario():
+        return await asyncio.gather(*(server._send_once("me", "k", send) for _ in range(5)))
+
+    results = asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+    assert len(sends) == 1
+    assert sorted(r.idempotent_replay for r in results) == [False] + [True] * 4
+    assert server._idem_inflight == {}
+
+
 def test_idempotency_key_is_scoped_to_the_account(env, monkeypatch):
     _, sent = env
     monkeypatch.setenv("EMAIL_ACCOUNTS_JSON", json.dumps([

@@ -18,10 +18,12 @@ Cloudflare app after upgrading: earlier versions handed it out.
   `search_emails`, `read_email` and `get_thread` now return the folder's
   `uidvalidity`, and the 12 tools that take a UID accept it back: when the
   folder's value differs, they fail with `uidvalidity_changed` and do nothing.
-  Without it, the server compares with the last value it handed out for that
-  folder of that mailbox. That value is remembered only once a listing has
-  succeeded, and a call that passes its own value never replaces it. When a
-  value is expected and the server doesn't report one, the call fails with
+  Without it, the server compares with the value the folder had when it
+  handed out that UID. That value is kept per UID: a listing vouches only for
+  the UIDs it returned, once it has succeeded, so an empty search or a page of
+  other messages after the folder was recreated still leaves an old UID
+  refused. A call that passes its own value records nothing. When a value is
+  expected and the server doesn't report one, the call fails with
   `uidvalidity_unknown`.
 
 ### Fixed
@@ -40,7 +42,10 @@ Cloudflare app after upgrading: earlier versions handed it out.
   cancelled after SMTP had taken the message, its result was never stored, so
   a retry sent it again. The send now runs in a task of its own that stores
   its result when it ends, even if the call that started it is gone, and
-  calls with the same key wait for it and replay that result.
+  calls with the same key wait for it and replay that result. A retry that
+  arrived just as that task finished could spin on it and freeze the whole
+  server; the task now stores its result and clears its entry itself before
+  it counts as finished.
 - **The flag tools no longer report a change they can't confirm.** After the
   STORE, the flags are read back; that read's reply was ignored, so the tools
   returned `ok: true` when the server refused it, when the reply had no FLAGS,

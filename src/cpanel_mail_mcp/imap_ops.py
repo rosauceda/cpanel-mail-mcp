@@ -129,24 +129,29 @@ def _select(m: imaplib.IMAP4_SSL, folder: str, account: str, readonly: bool = Fa
 
 # ── UIDVALIDITY ────────────────────────────────────────────────────────
 
-# (imap host, user, folder) → UIDVALIDITY last handed out with that folder's UIDs
-_uidvalidity_seen: OrderedDict[tuple[str, str, str], str] = OrderedDict()
+# (imap host, user, folder, uid) → UIDVALIDITY the folder had when this server
+# handed out that UID. Kept per UID, not per folder: a listing vouches only for
+# the UIDs it returned, so an empty search or a page of other messages after a
+# folder was recreated says nothing about a UID handed out before.
+_uidvalidity_seen: OrderedDict[tuple[str, str, str, str], str] = OrderedDict()
 _uidvalidity_lock = threading.Lock()
-_UIDVALIDITY_MAX = 10_000
+_UIDVALIDITY_MAX = 50_000
 
 
-def _mailbox_key(a: Account, folder: str) -> tuple[str, str, str]:
-    return (a.imap_host.lower(), a.user.lower(), folder)
+def _uid_key(a: Account, folder: str, uid: str) -> tuple[str, str, str, str]:
+    return (a.imap_host.lower(), a.user.lower(), folder, uid)
 
 
-def _remember_uidvalidity(a: Account, folder: str, value: str | None) -> None:
-    key = _mailbox_key(a, folder)
+def _remember_uids(a: Account, folder: str, uids, value: str | None) -> None:
+    """Record that these UIDs of `folder` went out with UIDVALIDITY `value`."""
     with _uidvalidity_lock:
-        if value is None:  # UIDs went out without one: nothing to hold them to
-            _uidvalidity_seen.pop(key, None)
-            return
-        _uidvalidity_seen[key] = value
-        _uidvalidity_seen.move_to_end(key)
+        for uid in uids:
+            key = _uid_key(a, folder, uid)
+            if value is None:  # went out without one: nothing to hold it to
+                _uidvalidity_seen.pop(key, None)
+                continue
+            _uidvalidity_seen[key] = value
+            _uidvalidity_seen.move_to_end(key)
         while len(_uidvalidity_seen) > _UIDVALIDITY_MAX:
             _uidvalidity_seen.popitem(last=False)
 
@@ -165,23 +170,24 @@ def _uidvalidity(m: imaplib.IMAP4_SSL) -> str | None:
 
 
 def _select_listing(m: imaplib.IMAP4_SSL, a: Account, folder: str) -> str | None:
-    """EXAMINE a folder whose UIDs this call hands out. The caller remembers
-    the UIDVALIDITY (`_remember_uidvalidity`) only once the UIDs are on their
-    way back: a call that fails after this must not vouch for old UIDs."""
+    """EXAMINE a folder whose UIDs this call hands out. The caller records the
+    UIDs it returns (`_remember_uids`) only once they are on their way back:
+    a call that fails after this must not vouch for any UID."""
     _select(m, folder, a.name, readonly=True)
     return _uidvalidity(m)
 
 
-def _select_for_uid(m: imaplib.IMAP4_SSL, a: Account, folder: str, expected: str | None,
-                    readonly: bool = False) -> str | None:
-    """SELECT/EXAMINE a folder to act on one of its UIDs. Refuses when its
-    UIDVALIDITY differs from `expected` or, without it, from the value last
-    handed out for this folder: the UID may now name another message. Also
-    refuses when a value is expected and the server doesn't report one."""
+def _select_for_uid(m: imaplib.IMAP4_SSL, a: Account, folder: str, uid: str,
+                    expected: str | None, readonly: bool = False) -> str | None:
+    """SELECT/EXAMINE a folder to act on its `uid`. Refuses when its
+    UIDVALIDITY differs from `expected` or, without it, from the value the
+    folder had when this server handed out that UID: the UID may now name
+    another message. Also refuses when a value is expected and the server
+    doesn't report one."""
     _select(m, folder, a.name, readonly=readonly)
     current = _uidvalidity(m)
     with _uidvalidity_lock:
-        remembered = _uidvalidity_seen.get(_mailbox_key(a, folder))
+        remembered = _uidvalidity_seen.get(_uid_key(a, folder, uid))
     want = check_uid(expected, "uidvalidity") if expected is not None else remembered
     if current is None:
         if want is not None:
@@ -189,10 +195,11 @@ def _select_for_uid(m: imaplib.IMAP4_SSL, a: Account, folder: str, expected: str
         return None
     if want is not None and want != current:
         raise UidValidityChanged(folder, want, current)
-    if remembered is None:
-        # First sighting. A caller's own value never replaces a remembered one:
-        # it vouches for that caller's UIDs, not for older ones held elsewhere.
-        _remember_uidvalidity(a, folder, current)
+    if expected is None and remembered is None:
+        # First sighting of this UID: hold later calls on it to this folder.
+        # A caller's own value never writes here: it vouches for that
+        # caller's UID, not for the same number held elsewhere.
+        _remember_uids(a, folder, [uid], current)
     return current
 
 
@@ -634,7 +641,7 @@ def list_recent(a: Account, folder: str = "INBOX", limit: int = 20,
             uids = [u for u in uids if int(u) < cutoff]
         page, more = _newest_since(m, uids[::-1], since_dt, limit)
         messages = _fetch_summaries(m, page)
-        _remember_uidvalidity(a, folder, uidvalidity)
+        _remember_uids(a, folder, [x["uid"] for x in messages], uidvalidity)
         return {"messages": messages,
                 "next_cursor": page[-1] if more and page else None,
                 "uidvalidity": uidvalidity}
@@ -662,7 +669,7 @@ def search(
         uids = sorted(_uid_search_text(m, field_up, query, extra), key=int)
         page, _ = _newest_since(m, uids[::-1], since_dt, limit)
         results = _fetch_summaries(m, page)
-        _remember_uidvalidity(a, folder, uidvalidity)
+        _remember_uids(a, folder, [x["uid"] for x in results], uidvalidity)
         return {"results": results, "uidvalidity": uidvalidity}
 
 
@@ -773,7 +780,7 @@ def read_email(
 ) -> dict:
     uid = check_uid(uid)
     with _session(a) as m:
-        uidvalidity = _select_for_uid(m, a, folder, uidvalidity, readonly=True)
+        uidvalidity = _select_for_uid(m, a, folder, uid, uidvalidity, readonly=True)
         raw, flags = _fetch_raw(m, uid, folder)
     msg = email.message_from_bytes(raw)
     body_text, body_html, atts = _walk_parts(msg)
@@ -814,7 +821,7 @@ def download_attachments(
 ) -> list[dict]:
     uid = check_uid(uid)
     with _session(a) as m:
-        _select_for_uid(m, a, folder, uidvalidity, readonly=True)
+        _select_for_uid(m, a, folder, uid, uidvalidity, readonly=True)
         raw, _ = _fetch_raw(m, uid, folder)
     _, _, atts = _walk_parts(email.message_from_bytes(raw))
     out: list[dict] = []
@@ -843,8 +850,9 @@ def get_thread(a: Account, uid: str, folder: str = "INBOX", limit: int = 50,
     any ID already in the thread), until no new messages turn up.
     """
     uid = check_uid(uid)
+    expected = uidvalidity
     with _session(a) as m:
-        uidvalidity = _select_for_uid(m, a, folder, uidvalidity, readonly=True)
+        uidvalidity = _select_for_uid(m, a, folder, uid, expected, readonly=True)
         _require_message(m, uid, folder)
         status, data = m.uid("FETCH", uid, "(UID BODY.PEEK[HEADER])")
         p = _parse_fetch(data).get(uid) if status == "OK" else None
@@ -896,6 +904,8 @@ def get_thread(a: Account, uid: str, folder: str = "INBOX", limit: int = 50,
             start = min(max(0, i - limit // 2), len(ordered) - limit)
             ordered = ordered[start:start + limit]
         messages = _fetch_summaries(m, ordered)
+        if expected is None:  # as in _select_for_uid: a caller's own value writes nothing
+            _remember_uids(a, folder, [x["uid"] for x in messages], uidvalidity)
         return {"account": a.name, "folder": folder, "root_uid": uid,
                 "subject": subject, "messages": messages, "uidvalidity": uidvalidity}
 
@@ -935,7 +945,7 @@ def set_flags(a: Account, uid: str, folder: str, add: list[str] | None = None,
               remove: list[str] | None = None, uidvalidity: str | None = None) -> dict:
     uid = check_uid(uid)
     with _session(a) as m:
-        _select_for_uid(m, a, folder, uidvalidity)
+        _select_for_uid(m, a, folder, uid, uidvalidity)
         _require_message(m, uid, folder)
         if add:
             _store(m, uid, "+FLAGS.SILENT", add, folder)
@@ -1028,7 +1038,7 @@ def copy_message(a: Account, uid: str, source: str, destination: str,
                  uidvalidity: str | None = None) -> dict:
     uid = check_uid(uid)
     with _session(a) as m:
-        _select_for_uid(m, a, source, uidvalidity)
+        _select_for_uid(m, a, source, uid, uidvalidity)
         _require_message(m, uid, source)
         status, resp = m.uid("COPY", uid, _folder_arg(destination))
         if status != "OK":
@@ -1043,7 +1053,7 @@ def move_message(a: Account, uid: str, source: str, destination: str,
     """Prefer IMAP MOVE; otherwise require UIDPLUS for UID-scoped cleanup."""
     uid = check_uid(uid)
     with _session(a) as m:
-        _select_for_uid(m, a, source, uidvalidity)
+        _select_for_uid(m, a, source, uid, uidvalidity)
         _require_message(m, uid, source)
         method, new_uid = _move_uid(m, uid, destination, a.name)
         return {"ok": True, "account": a.name, "uid": uid,
@@ -1071,12 +1081,12 @@ def delete_message(a: Account, uid: str, folder: str = "INBOX",
                     hint="Pass `permanent=true` to delete it for good.",
                     code="already_in_trash",
                 )
-            _select_for_uid(m, a, folder, uidvalidity)
+            _select_for_uid(m, a, folder, uid, uidvalidity)
             _require_message(m, uid, folder)
             _, new_uid = _move_uid(m, uid, trash, a.name)
             return {"ok": True, "account": a.name, "uid": uid, "folder": folder,
                     "permanently_deleted": False, "moved_to": trash, "new_uid": new_uid}
-        _select_for_uid(m, a, folder, uidvalidity)
+        _select_for_uid(m, a, folder, uid, uidvalidity)
         _require_message(m, uid, folder)
         _require_uidplus(_capabilities(m))
         _remove_uid(m, uid)
