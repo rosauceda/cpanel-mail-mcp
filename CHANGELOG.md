@@ -1,9 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.7.5
+
+Upgrading is recommended: with OAuth on, `/register` handed the Cloudflare
+Access client secret to anyone who asked; a UID from a folder that had been
+deleted and created again could move, delete or flag another message; and a
+send retried with its `idempotency_key` could go out twice. Rebuild the Docker
+image and reinstall the Claude Desktop bundle.
 
 If you use OAuth through Cloudflare Access, rotate the client secret in the
-Cloudflare app after upgrading: earlier versions handed it out.
+Cloudflare app after upgrading; OAuth clients connected before the upgrade
+then have to connect again.
+
+Changes to check in integrations: the tools that take a UID can now fail with
+`uidvalidity_changed`, `uidvalidity_unknown` or `copyuid_mismatch`, and the
+flag tools with `flags_unconfirmed`, `flags_not_applied` or `store_failed`,
+where they used to go ahead or report `ok: true`. Pass back the `uidvalidity`
+(or `new_uidvalidity`) that came with a UID to get the full protection.
 
 ### Security
 - **The OAuth client secret no longer leaves the server.** With the DCR proxy
@@ -18,15 +31,6 @@ Cloudflare app after upgrading: earlier versions handed it out.
   `search_emails`, `read_email` and `get_thread` now return the folder's
   `uidvalidity`, and the 12 tools that take a UID accept it back: when the
   folder's value differs, they fail with `uidvalidity_changed` and do nothing.
-  `copy_email`, `move_email` and `delete_email` (to Trash) also return the
-  destination's `new_uidvalidity` with `new_uid`, from the server's COPYUID
-  reply (RFC 4315): a `new_uid` used after its folder was recreated deleted
-  another message. The new UID is recorded only once the copy or move has
-  completed, and only when the reply names the message that was asked for
-  (alone, or as a one-UID set such as `7:7`).
-  When a move done as COPY and EXPUNGE gets a COPYUID that names another
-  message, it stops with `copyuid_mismatch` and keeps the original instead of
-  removing it.
   Without it, the server compares with the value the folder had when it
   handed out that UID. That value is kept per UID: a listing vouches only for
   the UIDs it returned, once it has succeeded, so an empty search or a page of
@@ -34,6 +38,15 @@ Cloudflare app after upgrading: earlier versions handed it out.
   refused. A call that passes its own value records nothing. When a value is
   expected and the server doesn't report one, the call fails with
   `uidvalidity_unknown`.
+- **The `new_uid` of a copied or moved message is tied to its folder.**
+  `copy_email`, `move_email` and `delete_email` (to Trash) now return the
+  destination's `new_uidvalidity` with `new_uid`, from the server's COPYUID
+  reply (RFC 4315); a `new_uid` used after its folder was recreated deleted
+  another message. The new UID is recorded only once the copy or move has
+  completed, and only when the reply names the message that was asked for
+  (alone, or as a one-UID set such as `7:7`). When a move done as COPY and
+  EXPUNGE gets a COPYUID that names another message, it stops with
+  `copyuid_mismatch` and keeps the original instead of removing it.
 
 ### Fixed
 - **OAuth clients that check the authorization server's issuer can sign in.**
@@ -51,10 +64,7 @@ Cloudflare app after upgrading: earlier versions handed it out.
   cancelled after SMTP had taken the message, its result was never stored, so
   a retry sent it again. The send now runs in a task of its own that stores
   its result when it ends, even if the call that started it is gone, and
-  calls with the same key wait for it and replay that result. A retry that
-  arrived just as that task finished could spin on it and freeze the whole
-  server; the task now stores its result and clears its entry itself before
-  it counts as finished.
+  calls with the same key wait for it and replay that result.
 - **The flag tools no longer report a change they can't confirm.** After the
   STORE, the flags are read back; that read's reply was ignored, so the tools
   returned `ok: true` when the server refused it, when the reply had no FLAGS,
