@@ -563,12 +563,25 @@ def _fetch_flags(m: imaplib.IMAP4_SSL, uid: str, folder: str) -> list[str]:
     return p["flags"]
 
 
+def _uid_set_ends(uid_set: str) -> set[str] | None:
+    """The UIDs at the ends of a uid-set's ranges (RFC 4315): exactly {u} when
+    the set names only u, as `7`, `7:7` or `7,7:7` do. None if it isn't one."""
+    ends: set[str] = set()
+    for part in uid_set.split(","):
+        bounds = part.split(":")
+        if len(bounds) > 2 or not all(_UID_VALUE_RE.match(b) for b in bounds):
+            return None
+        ends.update(bounds)
+    return ends
+
+
 def _copyuid(m: imaplib.IMAP4_SSL, uid: str) -> tuple[str | None, str | None, str | None]:
     """Read the `[COPYUID v src dst]` response code (RFC 4315) of copying `uid`.
 
     Returns (new UID, destination UIDVALIDITY, other). The first two are set
     only for a well-formed reply about `uid`. `other` is the source the reply
-    names when that is not `uid`: a reply that contradicts the copy. No reply
+    names when that is not `uid` (a set naming only `uid`, as `7:7`, is `uid`):
+    a reply that contradicts the copy, or can't be read as about it. No reply
     at all is allowed (a destination without persistent UIDs answers
     UIDNOTSTICKY instead) and, like a malformed one, gives (None, None, None).
     Only reads: the caller records the new UID once the operation is done."""
@@ -580,11 +593,13 @@ def _copyuid(m: imaplib.IMAP4_SSL, uid: str) -> tuple[str | None, str | None, st
     if isinstance(v, bytes):
         v = v.decode(errors="replace")
     parts = (v or "").split()
-    if len(parts) >= 2 and parts[1] != uid:
-        return None, None, parts[1]  # another message, or a set of them
-    if len(parts) != 3 or not (_UID_VALUE_RE.match(parts[0]) and _UID_VALUE_RE.match(parts[2])):
+    if len(parts) >= 2 and _uid_set_ends(parts[1]) != {uid}:
+        # another message, several, or a source that can't be read as `uid`
+        return None, None, parts[1]
+    dst = _uid_set_ends(parts[2]) if len(parts) == 3 else None
+    if dst is None or len(dst) != 1 or not _UID_VALUE_RE.match(parts[0]):
         return None, None, None  # no reply or a malformed one: claim nothing
-    return parts[2], parts[0], None
+    return dst.pop(), parts[0], None
 
 
 # ── folders ────────────────────────────────────────────────────────────

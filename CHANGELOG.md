@@ -22,7 +22,8 @@ Cloudflare app after upgrading: earlier versions handed it out.
   destination's `new_uidvalidity` with `new_uid`, from the server's COPYUID
   reply (RFC 4315): a `new_uid` used after its folder was recreated deleted
   another message. The new UID is recorded only once the copy or move has
-  completed, and only when the reply names the message that was asked for.
+  completed, and only when the reply names the message that was asked for
+  (alone, or as a one-UID set such as `7:7`).
   When a move done as COPY and EXPUNGE gets a COPYUID that names another
   message, it stops with `copyuid_mismatch` and keeps the original instead of
   removing it.

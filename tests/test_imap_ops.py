@@ -958,3 +958,34 @@ def test_native_move_with_a_contradicting_copyuid_claims_nothing(server, monkeyp
     r = imap_ops.move_message(_acct(), "3", "INBOX", "Archive")  # the server already moved it
     assert (r["method"], r["new_uid"], r["new_uidvalidity"]) == ("MOVE", None, None)
     assert not any(k[2] == "Archive" for k in imap_ops._uidvalidity_seen)
+
+
+@pytest.mark.parametrize("src, dst", [("3:3", "1:1"), ("3,3", "1"), ("3,3:3", "1,1:1")])
+@pytest.mark.parametrize("supports_move", [True, False])
+def test_copyuid_naming_one_uid_as_a_range_is_that_uid(monkeypatch, src, dst, supports_move):
+    server = FakeServer(supports_move=supports_move)
+    monkeypatch.setattr(imap_ops, "_connect", lambda a: FakeIMAP(server))
+    server.add_folder("Archive")
+    server.add("INBOX", _mail("mine"), uid=3)
+    v = str(server.folders["Archive"].uidvalidity)
+    _copyuid_reply(monkeypatch, f"{v} {src} {dst}".encode())
+    r = imap_ops.move_message(_acct(), "3", "INBOX", "Archive")
+    assert (r["new_uid"], r["new_uidvalidity"]) == ("1", v)
+    assert server.uids("INBOX") == [] and server.uids("Archive") == [1]
+    _recreate(server, "Archive")
+    server.add("Archive", _mail("someone else's"), uid=1)
+    with pytest.raises(UidValidityChanged):  # recorded like a plain `1`
+        imap_ops.delete_message(_acct(), "1", "Archive", permanent=True)
+
+
+@pytest.mark.parametrize("reply", [b"12 x 1", b"12 3: 1", b"12 3:4:5 1", b"12 ,3 1"])
+def test_copyuid_with_an_unreadable_source_keeps_the_original(monkeypatch, reply):
+    server = FakeServer(supports_move=False)
+    monkeypatch.setattr(imap_ops, "_connect", lambda a: FakeIMAP(server))
+    server.add_folder("Archive")
+    server.add("INBOX", _mail("mine"), uid=3)
+    _copyuid_reply(monkeypatch, reply)
+    with pytest.raises(ToolError) as ei:
+        imap_ops.move_message(_acct(), "3", "INBOX", "Archive")
+    assert ei.value.code == "copyuid_mismatch"
+    assert server.uids("INBOX") == [3]
