@@ -133,6 +133,35 @@ def test_idempotency_key_sends_once_even_when_concurrent(env, monkeypatch):
     assert sorted(r["idempotent_replay"] for r in results) == [False, True]
 
 
+def test_idempotency_holds_after_a_failed_first_attempt(env):
+    # The first try fails while a retry waits; a later retry must still wait
+    # for the one that is sending instead of sending beside it.
+    sends = []
+
+    async def fail():
+        await asyncio.sleep(0.05)
+        raise RuntimeError("SMTP down")
+
+    async def send():
+        sends.append(1)
+        await asyncio.sleep(0.1)
+        return {"ok": True, "account": "me", "recipients": ["z@x.com"], "message_id": "<m@x>"}
+
+    async def scenario():
+        first = asyncio.create_task(server._send_once("me", "k", fail))
+        await asyncio.sleep(0.01)
+        retry = asyncio.create_task(server._send_once("me", "k", send))  # waits for first
+        await asyncio.sleep(0.07)  # first has failed, retry is sending
+        late = asyncio.create_task(server._send_once("me", "k", send))
+        return await asyncio.gather(first, retry, late, return_exceptions=True)
+
+    first, retry, late = asyncio.run(scenario())
+    assert isinstance(first, RuntimeError)
+    assert len(sends) == 1
+    assert (retry.idempotent_replay, late.idempotent_replay) == (False, True)
+    assert server._idem_locks == {}
+
+
 def test_idempotency_key_is_scoped_to_the_account(env, monkeypatch):
     _, sent = env
     monkeypatch.setenv("EMAIL_ACCOUNTS_JSON", json.dumps([

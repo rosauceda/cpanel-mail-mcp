@@ -345,6 +345,34 @@ def test_store_refused_by_server_is_an_error(server):
     assert server.get("INBOX", 7).flags == {"\\Seen"}
 
 
+def test_flag_change_on_a_message_expunged_meanwhile_is_not_ok(server, monkeypatch):
+    _seed(server)
+    store = FakeIMAP._uid_store
+
+    def expunged_first(self, args, literal):  # another client expunges it after our check
+        self.selected.messages = [m for m in self.selected.messages if m.uid != 7]
+        return store(self, args, literal)  # UID STORE on a missing UID answers OK
+
+    monkeypatch.setattr(FakeIMAP, "_uid_store", expunged_first)
+    with pytest.raises(MessageNotFound):
+        imap_ops.mark_unread(_acct(), "7", "INBOX")
+
+
+def test_refused_flags_check_is_an_error(server, monkeypatch):
+    _seed(server)
+    fetch = FakeIMAP._uid_fetch
+
+    def refuse_flags(self, args, literal):
+        if args[1].upper() == "(UID FLAGS)":
+            return "NO", [b"Server unavailable"]
+        return fetch(self, args, literal)
+
+    monkeypatch.setattr(FakeIMAP, "_uid_fetch", refuse_flags)
+    with pytest.raises(ToolError) as ei:
+        imap_ops.star(_acct(), "7", "INBOX")
+    assert ei.value.code == "flags_unconfirmed"
+
+
 def test_get_thread_limit_keeps_the_requested_message(server):
     server.add("INBOX", _mail("t", msgid="<m1@x>"), uid=1)
     for n in range(2, 9):  # a chain of 8 replies, each to the one before

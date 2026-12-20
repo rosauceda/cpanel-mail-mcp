@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Fixed
+- **A retried send with an `idempotency_key` can no longer go out twice.**
+  When the first attempt failed while a retry was waiting, the key's lock was
+  dropped as the waiting retry was being woken, and a later retry with the
+  same key got a fresh lock and sent beside it. The lock now stays until no
+  call holds or waits for it.
+- **The flag tools no longer report a change they can't confirm.** After the
+  STORE, the flags are read back; that read's reply was ignored, so the tools
+  returned `ok: true` when the server refused it or when another client had
+  just expunged the message (UID STORE on a missing UID answers OK). They now
+  fail with `flags_unconfirmed` or `message_not_found`.
 - **Replying to or forwarding a message with a long subject works.** Mail
   servers fold long headers onto several lines. The subject kept the line
   break, Python refused to build a header with it, and `reply_email` and

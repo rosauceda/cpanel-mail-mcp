@@ -391,7 +391,8 @@ def _deliver(a: Account, save_to_sent: bool | None, send_fn: Callable[[], dict])
     }
 
 
-_idem_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+# (caller, account, key) → [lock, calls holding or waiting for it]
+_idem_locks: dict[tuple[str, str, str], list] = {}
 
 
 async def _send_once(account: str, key: str | None,
@@ -402,9 +403,13 @@ async def _send_once(account: str, key: str | None,
         return SendResult(**await do_send())
     identity = _identity()
     lk = (identity, account, key)
-    lock = _idem_locks.setdefault(lk, asyncio.Lock())
+    # The lock is dropped only when no call holds or waits for it. Checking
+    # `lock.locked()` instead drops it while a waiter is being woken, and a
+    # later call then gets a fresh lock and sends beside that waiter.
+    entry = _idem_locks.setdefault(lk, [asyncio.Lock(), 0])
+    entry[1] += 1
     try:
-        async with lock:
+        async with entry[0]:
             cached = idempotency.store.get(identity, key, account)
             if cached:
                 return SendResult(**cached, idempotent_replay=True)
@@ -412,7 +417,8 @@ async def _send_once(account: str, key: str | None,
             idempotency.store.put(identity, key, payload, account)
             return SendResult(**payload)
     finally:
-        if not lock.locked():
+        entry[1] -= 1
+        if entry[1] == 0:
             _idem_locks.pop(lk, None)
 
 

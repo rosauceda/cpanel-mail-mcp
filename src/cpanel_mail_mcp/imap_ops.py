@@ -455,10 +455,25 @@ def _fetch_raw(m: imaplib.IMAP4_SSL, uid: str, folder: str) -> tuple[bytes, list
     return p["body"], p["flags"]
 
 
-def _fetch_flags(m: imaplib.IMAP4_SSL, uid: str) -> list[str]:
-    _, data = m.uid("FETCH", uid, "(UID FLAGS)")
+def _fetch_flags(m: imaplib.IMAP4_SSL, uid: str, folder: str) -> list[str]:
+    """Flags of `uid` after a change, which also confirms it still exists:
+    UID STORE on a UID another client just expunged answers OK."""
+    try:
+        status, data = m.uid("FETCH", uid, "(UID FLAGS)")
+    except imaplib.IMAP4.error as e:  # imaplib raises on a BAD reply
+        status, data = "BAD", [str(e).encode()]
+    if status != "OK":
+        raise ToolError(
+            f"could not read the flags of uid {uid} in {folder!r} after changing them: "
+            f"{status} {_detail(data)}",
+            hint="The change may or may not have been applied; read the message again "
+                 "to check its flags.",
+            code="flags_unconfirmed",
+        )
     p = _parse_fetch(data).get(uid)
-    return p["flags"] if p else []
+    if not p:
+        raise MessageNotFound(uid, folder)
+    return p["flags"]
 
 
 def _copyuid(m: imaplib.IMAP4_SSL) -> str | None:
@@ -838,7 +853,7 @@ def set_flags(a: Account, uid: str, folder: str, add: list[str] | None = None,
         if remove:
             _store(m, uid, "-FLAGS.SILENT", remove, folder)
         return {"ok": True, "account": a.name, "uid": uid, "folder": folder,
-                "flags_after": _fetch_flags(m, uid)}
+                "flags_after": _fetch_flags(m, uid, folder)}
 
 
 def mark_read(a: Account, uid: str, folder: str = "INBOX") -> dict:
