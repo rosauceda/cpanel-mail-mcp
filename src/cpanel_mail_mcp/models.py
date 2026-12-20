@@ -77,6 +77,12 @@ class ListRecentResult(BaseModel):
             "previous page (older messages). null when there are no more."
         ),
     )
+    uidvalidity: str | None = Field(
+        default=None,
+        description="The folder's UIDVALIDITY. Pass it as `uidvalidity` along with these UIDs: "
+                    "if the folder is recreated meanwhile, the call fails instead of acting on "
+                    "another message.",
+    )
 
 
 class SearchResult(BaseModel):
@@ -85,6 +91,12 @@ class SearchResult(BaseModel):
     field: str
     query: str
     results: list[MessageSummary]
+    uidvalidity: str | None = Field(
+        default=None,
+        description="The folder's UIDVALIDITY. Pass it as `uidvalidity` along with these UIDs: "
+                    "if the folder is recreated meanwhile, the call fails instead of acting on "
+                    "another message.",
+    )
 
 
 class AttachmentMeta(BaseModel):
@@ -113,6 +125,12 @@ class MimePartInfo(BaseModel):
 
 class ReadEmailResult(BaseModel):
     uid: str
+    uidvalidity: str | None = Field(
+        default=None,
+        description="The folder's UIDVALIDITY. Pass it as `uidvalidity` along with these UIDs: "
+                    "if the folder is recreated meanwhile, the call fails instead of acting on "
+                    "another message.",
+    )
     from_: str = Field(alias="from")
     to: str
     cc: str = ""
@@ -217,3 +235,9 @@ class ThreadResult(BaseModel):
     root_uid: str
     subject: str
     messages: list[MessageSummary]
+    uidvalidity: str | None = Field(
+        default=None,
+        description="The folder's UIDVALIDITY. Pass it as `uidvalidity` along with these UIDs: "
+                    "if the folder is recreated meanwhile, the call fails instead of acting on "
+                    "another message.",
+    )

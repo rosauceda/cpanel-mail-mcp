@@ -145,7 +145,7 @@ claude mcp list | grep cpanel     # should show ✔ Connected
 | `CF_ACCESS_TEAM_DOMAIN`        | —              | legacy self-hosted Access app (instead of `CF_ACCESS_OIDC_ISSUER`) |
 | `MCP_RESOURCE_URL`             | —              | e.g. `https://mcp.yourdomain.com` — public URL of this MCP server (used in `oauth-protected-resource` metadata) |
 | `MCP_OAUTH_UPSTREAM_ISSUER`    | —              | enables the DCR proxy (same value as `CF_ACCESS_OIDC_ISSUER`) |
-| `MCP_OAUTH_CLIENT_ID` / `MCP_OAUTH_CLIENT_SECRET` | — | SaaS app credentials handed out by `POST /register` |
+| `MCP_OAUTH_CLIENT_ID` / `MCP_OAUTH_CLIENT_SECRET` | — | SaaS app credentials: `POST /register` hands out the ID, `POST /token` adds the secret on its way to Cloudflare |
 | `MCP_OAUTH_AUTHORIZATION_SERVERS` | —           | comma-list of AS URLs advertised when the DCR proxy is off |
 | `MCP_ATTACHMENT_DIR`           | —              | allow `path` attachments only under this dir (HTTP mode: unset = disabled) |
 | `MCP_MAX_ATTACHMENT_MB`        | `25`           | total attachment size cap per message          |
@@ -253,11 +253,16 @@ MCP_OAUTH_CLIENT_ID=<client-id>
 MCP_OAUTH_CLIENT_SECRET=<client-secret>
 ```
 
-Note: with the DCR proxy on, `POST /register` hands the client secret to
-anyone who asks — that's how DCR-only clients get it. Treat it as public:
-what actually protects the server is the Access **policy** (who can log in),
-the app's **redirect URL allowlist**, and the JWT `aud` check. Rotating the
-secret alone doesn't lock anyone out.
+The client secret stays on the server. `POST /register` gives clients only
+the Client ID, as a public client, and the metadata points them at this
+server's `POST /token`. That endpoint takes the code exchange (PKCE
+required) or a refresh, adds the secret and forwards it to Cloudflare.
+
+Up to 0.7.4, `POST /register` handed the secret to anyone who asked. If you
+ran one of those versions with the proxy on, **rotate the client secret** in
+the Cloudflare app after upgrading and put the new one in `oauth-proxy.env`.
+What decides who gets in is still the Access **policy** (who can log in), the
+app's **redirect URL allowlist** and the JWT `aud` check.
 
 Reload and restart:
 

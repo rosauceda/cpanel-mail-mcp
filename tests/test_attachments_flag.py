@@ -189,7 +189,7 @@ def test_search_and_thread_carry_the_flag(server):
     msg, _ = pdf_attached()
     msg["Message-ID"] = "<p@x>"
     server.add("INBOX", msg.as_bytes(policy=email.policy.SMTP), uid=9)
-    assert imap_ops.search(_acct(), "pdf", "SUBJECT", "INBOX")[0]["has_attachments"] is True
+    assert imap_ops.search(_acct(), "pdf", "SUBJECT", "INBOX")["results"][0]["has_attachments"] is True
     assert imap_ops.get_thread(_acct(), "9", "INBOX")["messages"][0]["attachment_count"] == 1
 
 

@@ -83,9 +83,9 @@ def test_search_non_ascii_and_quotes(server):
     server.add("INBOX", _mail("Reunión semanal"), uid=40)
     server.add("INBOX", _mail('He said "hi"'), uid=41)
     server.add("INBOX", _mail("otro"), uid=42)
-    res = imap_ops.search(_acct(), "Reunión", "SUBJECT", "INBOX")
+    res = imap_ops.search(_acct(), "Reunión", "SUBJECT", "INBOX")["results"]
     assert [m["uid"] for m in res] == ["40"]
-    res = imap_ops.search(_acct(), 'said "hi"', "SUBJECT", "INBOX")
+    res = imap_ops.search(_acct(), 'said "hi"', "SUBJECT", "INBOX")["results"]
     assert [m["uid"] for m in res] == ["41"]
     sent = [c for c in server.commands if c[:2] == ("UID", "SEARCH") and "CHARSET" in c]
     assert sent and sent[0][-1] == ("literal", "Reunión".encode())
@@ -95,7 +95,7 @@ def test_search_falls_back_to_ascii_when_charset_rejected(monkeypatch):
     s = FakeServer(utf8_search=False)
     monkeypatch.setattr(imap_ops, "_connect", lambda a: FakeIMAP(s))
     s.add("INBOX", _mail("plain subject"), uid=5)
-    assert [m["uid"] for m in imap_ops.search(_acct(), "plain", "SUBJECT", "INBOX")] == ["5"]
+    assert [m["uid"] for m in imap_ops.search(_acct(), "plain", "SUBJECT", "INBOX")["results"]] == ["5"]
     with pytest.raises(RuntimeError, match="UTF-8"):
         imap_ops.search(_acct(), "Reunión", "SUBJECT", "INBOX")
 
@@ -456,7 +456,7 @@ def test_since_relative(server):
 def test_since_on_search(server):
     _seed_dated(server)
     res = imap_ops.search(_acct(), "today", "SUBJECT", "INBOX", since="2026-09-24T15:00:00-07:00",
-                          unread_only=True)
+                          unread_only=True)["results"]
     assert [m["uid"] for m in res] == ["14"]
 
 
@@ -502,7 +502,7 @@ def test_since_pagination_continues_past_a_moved_in_message(server):
 def test_search_since_checks_dates_before_applying_limit(server):
     _seed_moved_in(server)
     res = imap_ops.search(_acct(), "today", "SUBJECT", "INBOX", limit=2,
-                          since="2026-09-24T15:00:00-07:00")
+                          since="2026-09-24T15:00:00-07:00")["results"]
     assert [m["uid"] for m in res] == ["14", "13"]
 
 
@@ -607,3 +607,88 @@ def test_delete_folder_with_an_unreadable_status_deletes_nothing(server, monkeyp
         imap_ops.delete_folder(_acct(), "INBOX.Old")
     assert "INBOX.Old" in server.folders
     assert not any(c[0] == "DELETE" for c in server.commands)
+
+
+# ── UIDVALIDITY ────────────────────────────────────────────────────────
+
+from cpanel_mail_mcp.errors import UidValidityChanged  # noqa: E402
+
+
+def _recreate(server, name: str) -> None:
+    """Delete and create the folder again: same name, new UIDVALIDITY, UIDs from 1."""
+    del server.folders[name]
+    server.add_folder(name)
+
+
+def test_calls_that_hand_out_uids_return_uidvalidity(server):
+    _seed(server)
+    want = str(server.folders["INBOX"].uidvalidity)
+    assert imap_ops.list_recent(_acct(), "INBOX")["uidvalidity"] == want
+    assert imap_ops.search(_acct(), "third", "SUBJECT", "INBOX")["uidvalidity"] == want
+    assert imap_ops.read_email(_acct(), "3", "INBOX")["uidvalidity"] == want
+    assert imap_ops.get_thread(_acct(), "3", "INBOX")["uidvalidity"] == want
+
+
+def test_old_uid_after_folder_recreated_is_refused(server):
+    server.add_folder("Archive")
+    server.add_folder("INBOX.Trash", special="\\Trash")
+    server.add("Archive", _mail("old"), uid=1)
+    imap_ops.list_recent(_acct(), "Archive")
+    _recreate(server, "Archive")
+    server.add("Archive", _mail("someone else's"), uid=1, flags={"\\Seen"})  # same UID, other mail
+
+    for op in (
+        lambda: imap_ops.read_email(_acct(), "1", "Archive"),
+        lambda: imap_ops.download_attachments(_acct(), "1", "Archive"),
+        lambda: imap_ops.get_thread(_acct(), "1", "Archive"),
+        lambda: imap_ops.mark_unread(_acct(), "1", "Archive"),
+        lambda: imap_ops.star(_acct(), "1", "Archive"),
+        lambda: imap_ops.copy_message(_acct(), "1", "Archive", "INBOX"),
+        lambda: imap_ops.move_message(_acct(), "1", "Archive", "INBOX"),
+        lambda: imap_ops.delete_message(_acct(), "1", "Archive"),
+        lambda: imap_ops.delete_message(_acct(), "1", "Archive", permanent=True),
+    ):
+        with pytest.raises(UidValidityChanged) as ei:
+            op()
+        assert ei.value.code == "uidvalidity_changed"
+    assert server.uids("Archive") == [1] and server.get("Archive", 1).flags == {"\\Seen"}
+    assert server.uids("INBOX") == [] and server.uids("INBOX.Trash") == []
+
+    imap_ops.list_recent(_acct(), "Archive")  # fresh UIDs: acting on them works again
+    imap_ops.mark_unread(_acct(), "1", "Archive")
+    assert server.get("Archive", 1).flags == set()
+
+
+def test_uidvalidity_passed_by_the_caller_is_checked(server):
+    _seed(server)
+    current = str(server.folders["INBOX"].uidvalidity)
+    with pytest.raises(UidValidityChanged):  # nothing remembered: the caller's value decides
+        imap_ops.mark_read(_acct(), "3", "INBOX", uidvalidity="7")
+    assert server.get("INBOX", 3).flags == set()
+    assert "\\Seen" in imap_ops.mark_read(_acct(), "3", "INBOX", uidvalidity=current)["flags_after"]
+
+
+def test_caller_value_from_a_newer_listing_beats_the_remembered_one(server):
+    server.add_folder("Archive")
+    imap_ops.list_recent(_acct(), "Archive")
+    _recreate(server, "Archive")
+    server.add("Archive", _mail("new"), uid=1)
+    fresh = str(server.folders["Archive"].uidvalidity)
+    assert imap_ops.read_email(_acct(), "1", "Archive", uidvalidity=fresh)["subject"] == "new"
+
+
+def test_server_without_uidvalidity_is_not_blocked(server, monkeypatch):
+    _seed(server)
+    monkeypatch.setattr(imap_ops, "_uidvalidity", lambda m: None)
+    assert imap_ops.list_recent(_acct(), "INBOX")["uidvalidity"] is None
+    assert imap_ops.read_email(_acct(), "3", "INBOX", uidvalidity="7")["uid"] == "3"
+
+
+def test_remembered_uidvalidity_is_per_mailbox(server):
+    server.add_folder("Archive")
+    server.add("Archive", _mail("mine"), uid=1)
+    imap_ops.list_recent(_acct(user="other@ex.com"), "Archive")
+    _recreate(server, "Archive")
+    server.add("Archive", _mail("mine"), uid=1)
+    # another mailbox's listing says nothing about this one
+    assert imap_ops.read_email(_acct(), "1", "Archive")["subject"] == "mine"

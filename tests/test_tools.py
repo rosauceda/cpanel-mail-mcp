@@ -262,3 +262,25 @@ def test_delete_folder_tool_keeps_a_folder_with_messages(env):
         call("delete_folder", {"folder": "INBOX.Archive"})
     assert "folder_not_empty" in str(ei.value) and "move_email" in str(ei.value)
     assert s.uids("INBOX.Archive") == [9]
+
+
+def test_stale_uidvalidity_stops_a_reply(env):
+    s, sent = env
+    s.add("INBOX", "From: a@x.com\nSubject: hola\nMessage-ID: <h@x>\n\nhi\n", uid=4)
+    listing = call("list_recent", {})
+    assert listing["uidvalidity"] == str(s.folders["INBOX"].uidvalidity)
+    with pytest.raises(Exception) as ei:
+        call("reply_email", {"uid": "4", "text": "ok", "uidvalidity": "12345"})
+    assert "uidvalidity_changed" in str(ei.value)
+    assert sent == []
+    call("reply_email", {"uid": "4", "text": "ok", "uidvalidity": listing["uidvalidity"]})
+    assert len(sent) == 1
+
+
+def test_uidvalidity_must_be_a_number(env):
+    s, _ = env
+    s.add("INBOX", "From: a@x.com\nSubject: keep\n\nx\n", uid=5)
+    with pytest.raises(Exception, match="pattern|string"):
+        call("move_email", {"uid": "5", "source_folder": "INBOX",
+                            "destination_folder": "INBOX.Trash", "uidvalidity": "1:*"})
+    assert s.uids("INBOX") == [5]

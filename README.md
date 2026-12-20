@@ -238,6 +238,7 @@ whether it only reads, changes your mailbox, or sends and deletes, so the client
 ### 💡 Good to know
 
 * 🔢 **Stable IDs.** Every `uid` is a real IMAP UID, safe to reuse across calls and sessions. Tools take one UID at a time; ranges like `1:*` are refused.
+* 🛑 **No acting on a recreated folder.** A folder deleted and created again reuses UIDs for other messages. Listings return the folder's `uidvalidity`; pass it back with the UID and the call fails with `uidvalidity_changed` instead of touching another message. Without it, the server compares with the last value it handed out for that folder.
 * 👀 **Reading doesn't mark as read.** `read_email` leaves the message unread; call `mark_read` for that.
 * 📎 **Attachments at a glance.** Listings include `has_attachments` and `attachment_count` without downloading anything. Logos embedded in a signature don't count; `read_email` lists them with `embedded: true`.
 
@@ -477,15 +478,20 @@ Optional, on top of the team server, for clients that require OAuth. Cloudflare 
 | `CF_ACCESS_OIDC_ISSUER` | Full Cloudflare OIDC issuer URL |
 | `MCP_OAUTH_UPSTREAM_ISSUER` | Same as above; turns on client registration |
 | `MCP_OAUTH_CLIENT_ID` | SaaS app Client ID |
-| `MCP_OAUTH_CLIENT_SECRET` | SaaS app Client Secret |
+| `MCP_OAUTH_CLIENT_SECRET` | SaaS app Client Secret; it never leaves the server |
 | `MCP_RESOURCE_URL` | Public URL of this server |
 
 The server then also exposes:
 
 * `GET /.well-known/oauth-protected-resource` (RFC 9728), at the root and under `/mcp`
-* `GET /.well-known/oauth-authorization-server` (RFC 8414), with a `registration_endpoint` added
-* `POST /register` (RFC 7591 Dynamic Client Registration), which hands out the pre-configured Cloudflare client
+* `GET /.well-known/oauth-authorization-server` (RFC 8414), pointing registration and token exchange at this server
+* `POST /register` (RFC 7591 Dynamic Client Registration), which hands out the Cloudflare Client ID as a public client
+* `POST /token`, which takes the code exchange (PKCE required) or a refresh, adds the client secret and forwards it to Cloudflare
 * `WWW-Authenticate: Bearer realm="mcp", resource_metadata="..."` on 401 responses
+
+> [!IMPORTANT]
+> Up to 0.7.4, `/register` handed the client secret to anyone who asked. If you ran one of those
+> versions with OAuth on, rotate the secret in Cloudflare after upgrading.
 
 If someone's sign-in address differs from their mailbox (signing in as `me@gmail.com` to reach `me@company.com`),
 list it in the account's `sso_emails`.

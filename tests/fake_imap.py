@@ -39,6 +39,7 @@ class Folder:
     special: str = ""
     messages: list[Msg] = field(default_factory=list)
     uidnext: int = 1
+    uidvalidity: int = 1
 
 
 class FakeServer:
@@ -53,6 +54,7 @@ class FakeServer:
         self.refuse_store = refuse_store  # STORE answers NO, like a read-only ACL
         self.commands: list[tuple] = []
         self.passwords: dict[str, str] = {}  # user → password; empty = accept anything
+        self._next_uidvalidity = 1000  # a folder created again gets a new one, as in RFC 3501
         self.add_folder("INBOX")
 
     def connect(self, account) -> "FakeIMAP":
@@ -62,7 +64,8 @@ class FakeServer:
         return m
 
     def add_folder(self, name: str, special: str = "", uidnext: int = 1) -> Folder:
-        f = Folder(name, special, uidnext=uidnext)
+        f = Folder(name, special, uidnext=uidnext, uidvalidity=self._next_uidvalidity)
+        self._next_uidvalidity += 1
         self.folders[name] = f
         return f
 
@@ -187,6 +190,7 @@ class FakeIMAP:
             self.selected = None
             return "NO", [b"Mailbox doesn't exist"]
         self.selected, self.readonly = self.s.folders[name], readonly
+        self._untagged["UIDVALIDITY"] = [str(self.selected.uidvalidity).encode()]
         return "OK", [str(len(self.selected.messages)).encode()]
 
     def append(self, mailbox, flags, date_time, message):
@@ -366,7 +370,7 @@ class FakeIMAP:
         dest = self.s.folders[dest_name]
         new = [self.s.add(dest_name, m.raw, flags=set(m.flags) - {"\\Deleted"}) for m in msgs]
         src = ",".join(str(m.uid) for m in msgs)
-        self._untagged["COPYUID"] = [f"1 {src} {','.join(map(str, new))}".encode()]
+        self._untagged["COPYUID"] = [f"{dest.uidvalidity} {src} {','.join(map(str, new))}".encode()]
         return dest
 
     def _uid_copy(self, args, literal):

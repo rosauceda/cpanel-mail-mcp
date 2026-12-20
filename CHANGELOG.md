@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+If you use OAuth through Cloudflare Access, rotate the client secret in the
+Cloudflare app after upgrading: earlier versions handed it out.
+
+### Security
+- **The OAuth client secret no longer leaves the server.** With the DCR proxy
+  on, `POST /register` handed the Cloudflare Access client secret to anyone
+  who asked. It now returns only the Client ID, as a public client, and the
+  metadata points the code exchange at the new `POST /token`, which requires
+  PKCE, accepts only `authorization_code` and `refresh_token`, refuses another
+  `client_id`, adds the secret and forwards the request to Cloudflare.
+- **A UID from a folder that was recreated is refused.** A folder deleted and
+  created again starts its UIDs over, so an old UID could point to another
+  message and a move, delete or flag change would land on it. `list_recent`,
+  `search_emails`, `read_email` and `get_thread` now return the folder's
+  `uidvalidity`, and the 12 tools that take a UID accept it back: when the
+  folder's value differs, they fail with `uidvalidity_changed` and do nothing.
+  Without it, the server compares with the last value it handed out for that
+  folder of that mailbox.
+
 ### Fixed
 - **A retried send with an `idempotency_key` can no longer go out twice.**
   When the first attempt failed while a retry was waiting, the key's lock was

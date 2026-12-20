@@ -161,6 +161,23 @@ Uid = Annotated[
     BeforeValidator(_coerce_uid),
 ]
 Folder = Annotated[str, Field(description="IMAP folder name (see list_folders). Case-sensitive.")]
+UidValidity = Annotated[
+    str | None,
+    Field(pattern=r"^[1-9][0-9]{0,9}$",
+          description="The folder's `uidvalidity` from the call that gave you this UID. If the "
+                      "folder was recreated since, the call fails instead of acting on another "
+                      "message. Omit to check against the value this server last handed out."),
+    BeforeValidator(_coerce_uid),
+]
+SourceUidValidity = Annotated[
+    str | None,
+    Field(pattern=r"^[1-9][0-9]{0,9}$",
+          description="The source folder's `uidvalidity` from the call that gave you this UID. "
+                      "If the folder was recreated since, the call fails instead of acting on "
+                      "another message. Omit to check against the value this server last "
+                      "handed out."),
+    BeforeValidator(_coerce_uid),
+]
 AccountParam = Annotated[
     str | None, Field(description="Account name (list_accounts). Omit for the default/your own.")
 ]
@@ -254,6 +271,7 @@ async def list_recent(
         folder=folder,
         messages=[MessageSummary(**m) for m in res["messages"]],
         next_cursor=res["next_cursor"],
+        uidvalidity=res["uidvalidity"],
     )
 
 
@@ -280,11 +298,12 @@ async def search_emails(
     doesn't support boolean operators. For richer queries, chain calls.
     """
     a = _begin("read", account)
-    results = await _io(imap_ops.search, a, query, field, folder, limit,
-                        unread_only=unread_only, since=since)
+    res = await _io(imap_ops.search, a, query, field, folder, limit,
+                    unread_only=unread_only, since=since)
     return SearchResult(
         account=a.name, folder=folder, field=field.upper(), query=query,
-        results=[MessageSummary(**m) for m in results],
+        results=[MessageSummary(**m) for m in res["results"]],
+        uidvalidity=res["uidvalidity"],
     )
 
 
@@ -299,6 +318,7 @@ async def read_email(
     uid: Uid,
     folder: Folder = "INBOX",
     include_attachments: Annotated[bool, Field(description="If true, embed attachments as base64.")] = False,
+    uidvalidity: UidValidity = None,
     account: AccountParam = None,
 ) -> ReadEmailResult:
     """Fetch full headers + body of a message. Attachments listed by name, mime, size
@@ -309,7 +329,7 @@ async def read_email(
     (large attachments may push you over context).
     """
     a = _begin("read", account)
-    data = await _io(imap_ops.read_email, a, uid, folder, include_attachments)
+    data = await _io(imap_ops.read_email, a, uid, folder, include_attachments, uidvalidity)
     return ReadEmailResult(**data)
 
 
@@ -324,11 +344,12 @@ async def download_attachments(
     uid: Uid,
     folder: Folder = "INBOX",
     filenames: Annotated[list[str] | None, Field(description="Only fetch these filenames.")] = None,
+    uidvalidity: UidValidity = None,
     account: AccountParam = None,
 ) -> DownloadAttachmentsResult:
     """Return message attachments as base64. Filter by filenames to save bytes."""
     a = _begin("read", account)
-    atts = await _io(imap_ops.download_attachments, a, uid, folder, filenames)
+    atts = await _io(imap_ops.download_attachments, a, uid, folder, filenames, uidvalidity)
     return DownloadAttachmentsResult(
         account=a.name, uid=uid, folder=folder,
         attachments=[AttachmentMeta(**at) for at in atts],
@@ -347,6 +368,7 @@ async def get_thread(
                    BeforeValidator(_coerce_uid)],
     folder: Folder = "INBOX",
     limit: Annotated[int, Field(ge=1, le=100)] = 50,
+    uidvalidity: UidValidity = None,
     account: AccountParam = None,
 ) -> ThreadResult:
     """Collect the conversation around a message (ancestors and replies) in
@@ -355,11 +377,12 @@ async def get_thread(
     A thread longer than `limit` is cut to the `limit` messages around the
     given one, which is always included."""
     a = _begin("read", account)
-    data = await _io(imap_ops.get_thread, a, uid, folder, limit)
+    data = await _io(imap_ops.get_thread, a, uid, folder, limit, uidvalidity)
     return ThreadResult(
         account=data["account"], folder=data["folder"], root_uid=data["root_uid"],
         subject=data["subject"],
         messages=[MessageSummary(**m) for m in data["messages"]],
+        uidvalidity=data["uidvalidity"],
     )
 
 
@@ -466,8 +489,8 @@ async def send_email(
 
 def _reply_sync(a: Account, uid: str, folder: str, text: str | None, html: str | None,
                 reply_all: bool, attachments: list[dict] | None,
-                save_to_sent: bool | None) -> dict:
-    orig = imap_ops.read_email(a, uid, folder, include_attachments=False)
+                save_to_sent: bool | None, uidvalidity: str | None = None) -> dict:
+    orig = imap_ops.read_email(a, uid, folder, include_attachments=False, uidvalidity=uidvalidity)
     subject = orig["subject"] or ""
     if not subject.lower().startswith("re:"):
         subject = f"Re: {subject}"
@@ -508,6 +531,7 @@ async def reply_email(
     save_to_sent: Annotated[bool | None, Field()] = None,
     confirm: Annotated[str | None, Field()] = None,
     idempotency_key: Annotated[str | None, Field()] = None,
+    uidvalidity: UidValidity = None,
     account: AccountParam = None,
 ) -> SendResult:
     """Reply to a message, threaded (In-Reply-To + References) with a `Re:` subject.
@@ -519,12 +543,14 @@ async def reply_email(
     a = _begin("send", account)
     return await _send_once(a.name, idempotency_key, lambda: _io(
         _reply_sync, a, uid, folder, text, html, reply_all, attachments, save_to_sent,
+        uidvalidity,
     ))
 
 
 def _forward_sync(a: Account, uid: str, folder: str, to: str, note: str | None,
-                  cc: str | None, bcc: str | None, save_to_sent: bool | None) -> dict:
-    orig = imap_ops.read_email(a, uid, folder, include_attachments=True)
+                  cc: str | None, bcc: str | None, save_to_sent: bool | None,
+                  uidvalidity: str | None = None) -> dict:
+    orig = imap_ops.read_email(a, uid, folder, include_attachments=True, uidvalidity=uidvalidity)
     subject = orig["subject"] or ""
     if not subject.lower().startswith(("fwd:", "fw:")):
         subject = f"Fwd: {subject}"
@@ -576,13 +602,14 @@ async def forward_email(
     save_to_sent: Annotated[bool | None, Field()] = None,
     confirm: Annotated[str | None, Field()] = None,
     idempotency_key: Annotated[str | None, Field()] = None,
+    uidvalidity: UidValidity = None,
     account: AccountParam = None,
 ) -> SendResult:
     """Forward a message with its attachments. Subject gets `Fwd:`; original headers quoted."""
     _check_send_gate(confirm)
     a = _begin("send", account)
     return await _send_once(a.name, idempotency_key, lambda: _io(
-        _forward_sync, a, uid, folder, to, text, cc, bcc, save_to_sent,
+        _forward_sync, a, uid, folder, to, text, cc, bcc, save_to_sent, uidvalidity,
     ))
 
 
@@ -666,31 +693,35 @@ async def send_invite(
 
 
 @mcp.tool(annotations={"destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
-async def mark_read(uid: Uid, folder: Folder = "INBOX", account: AccountParam = None) -> FlagResult:
+async def mark_read(uid: Uid, folder: Folder = "INBOX", uidvalidity: UidValidity = None,
+                    account: AccountParam = None) -> FlagResult:
     """Add the \\Seen flag."""
     a = _begin("read", account)
-    return FlagResult(**await _io(imap_ops.mark_read, a, uid, folder))
+    return FlagResult(**await _io(imap_ops.mark_read, a, uid, folder, uidvalidity))
 
 
 @mcp.tool(annotations={"destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
-async def mark_unread(uid: Uid, folder: Folder = "INBOX", account: AccountParam = None) -> FlagResult:
+async def mark_unread(uid: Uid, folder: Folder = "INBOX", uidvalidity: UidValidity = None,
+                      account: AccountParam = None) -> FlagResult:
     """Remove the \\Seen flag."""
     a = _begin("read", account)
-    return FlagResult(**await _io(imap_ops.mark_unread, a, uid, folder))
+    return FlagResult(**await _io(imap_ops.mark_unread, a, uid, folder, uidvalidity))
 
 
 @mcp.tool(annotations={"destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
-async def star_email(uid: Uid, folder: Folder = "INBOX", account: AccountParam = None) -> FlagResult:
+async def star_email(uid: Uid, folder: Folder = "INBOX", uidvalidity: UidValidity = None,
+                     account: AccountParam = None) -> FlagResult:
     """Add the \\Flagged (starred) flag."""
     a = _begin("read", account)
-    return FlagResult(**await _io(imap_ops.star, a, uid, folder))
+    return FlagResult(**await _io(imap_ops.star, a, uid, folder, uidvalidity))
 
 
 @mcp.tool(annotations={"destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
-async def unstar_email(uid: Uid, folder: Folder = "INBOX", account: AccountParam = None) -> FlagResult:
+async def unstar_email(uid: Uid, folder: Folder = "INBOX", uidvalidity: UidValidity = None,
+                       account: AccountParam = None) -> FlagResult:
     """Remove the \\Flagged flag."""
     a = _begin("read", account)
-    return FlagResult(**await _io(imap_ops.unstar, a, uid, folder))
+    return FlagResult(**await _io(imap_ops.unstar, a, uid, folder, uidvalidity))
 
 
 @mcp.tool(
@@ -700,6 +731,7 @@ async def move_email(
     uid: Uid,
     source_folder: Folder,
     destination_folder: Folder,
+    uidvalidity: SourceUidValidity = None,
     account: AccountParam = None,
 ) -> MoveResult:
     """Move a message between folders (native MOVE; otherwise COPY + UID EXPUNGE, which needs UIDPLUS).
@@ -707,7 +739,8 @@ async def move_email(
     The message gets a new UID in the destination (`new_uid` when known).
     """
     a = _begin("read", account)
-    return MoveResult(**await _io(imap_ops.move_message, a, uid, source_folder, destination_folder))
+    return MoveResult(**await _io(imap_ops.move_message, a, uid, source_folder, destination_folder,
+                                  uidvalidity))
 
 
 @mcp.tool(
@@ -717,11 +750,13 @@ async def copy_email(
     uid: Uid,
     source_folder: Folder,
     destination_folder: Folder,
+    uidvalidity: SourceUidValidity = None,
     account: AccountParam = None,
 ) -> MoveResult:
     """Copy a message to another folder without removing the original."""
     a = _begin("read", account)
-    return MoveResult(**await _io(imap_ops.copy_message, a, uid, source_folder, destination_folder))
+    return MoveResult(**await _io(imap_ops.copy_message, a, uid, source_folder, destination_folder,
+                                  uidvalidity))
 
 
 @mcp.tool(
@@ -732,6 +767,7 @@ async def delete_email(
     folder: Folder = "INBOX",
     permanent: Annotated[bool, Field(description="If false (default), move to Trash. If true, expunge in place — cannot be undone.")] = False,
     trash_folder: Annotated[str | None, Field(description="Trash folder override. Default: the account's trash_folder, else auto-detected (SPECIAL-USE \\Trash or common names).")] = None,
+    uidvalidity: UidValidity = None,
     account: AccountParam = None,
 ) -> DeleteResult:
     """Delete a message. Soft-delete by default (moves to Trash).
@@ -740,7 +776,8 @@ async def delete_email(
     it never falls back to a permanent delete on its own.
     """
     a = _begin("read", account)
-    r = await _io(imap_ops.delete_message, a, uid, folder, permanent=permanent, trash_folder=trash_folder)
+    r = await _io(imap_ops.delete_message, a, uid, folder, permanent=permanent,
+                  trash_folder=trash_folder, uidvalidity=uidvalidity)
     return DeleteResult(**r)
 
 
@@ -850,7 +887,8 @@ def _user_by_token(users: dict[str, Account], token: str) -> Account | None:
 
 
 def _is_public_path(path: str) -> bool:
-    return path in ("/health", "/healthz") or path.startswith("/.well-known/") or path == "/register"
+    return (path in ("/health", "/healthz", "/register", "/token")
+            or path.startswith("/.well-known/"))
 
 
 class _SessionBoundAuth:
@@ -1083,6 +1121,13 @@ class WellKnownASGI:
                 except Exception as e:
                     log.exception("DCR handler crashed: %s", e)
                     await _send_json(send, 500, {"error": "dcr_failed"})
+                return
+            if path == "/token" and method == "POST":
+                try:
+                    await self.proxy.handle_token(scope, receive, send)
+                except Exception as e:
+                    log.exception("token handler crashed: %s", e)
+                    await _send_json(send, 500, {"error": "server_error"})
                 return
         await self.app(scope, receive, send)
 

@@ -76,6 +76,17 @@ class MessageNotFound(ToolError):
         )
 
 
+class UidValidityChanged(ToolError):
+    def __init__(self, folder: str, expected: str, current: str) -> None:
+        super().__init__(
+            f"folder {folder!r} was recreated since its UIDs were read (UIDVALIDITY "
+            f"{expected} → {current}): an old UID may now point to a different message",
+            hint=f"Nothing was done. List or search {folder!r} again to get current UIDs.",
+            code="uidvalidity_changed",
+            context={"folder": folder, "expected": expected, "current": current},
+        )
+
+
 class InvalidField(ToolError):
     def __init__(self, field: str, allowed: list[str]) -> None:
         super().__init__(
