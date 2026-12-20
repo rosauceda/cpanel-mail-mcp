@@ -563,17 +563,23 @@ def _fetch_flags(m: imaplib.IMAP4_SSL, uid: str, folder: str) -> list[str]:
     return p["flags"]
 
 
-def _copyuid(m: imaplib.IMAP4_SSL) -> str | None:
-    """New UID in the destination, from a `[COPYUID v src dst]` response code."""
+def _copyuid(m: imaplib.IMAP4_SSL, a: Account, destination: str) -> tuple[str | None, str | None]:
+    """(new UID, destination UIDVALIDITY) from a `[COPYUID v src dst]` response
+    code (RFC 4315), or (None, None). The new UID is handed out with the value,
+    so later calls on it without `uidvalidity` are held to that folder too."""
     try:
         _, d = m.response("COPYUID")
     except Exception:
-        return None
-    if d and d[-1]:
-        parts = d[-1].split()
-        if len(parts) == 3 and parts[2].isdigit():
-            return parts[2].decode()
-    return None
+        return None, None
+    v = d[-1] if d else None
+    if isinstance(v, bytes):
+        v = v.decode(errors="replace")
+    parts = (v or "").split()
+    if len(parts) != 3 or not (_UID_VALUE_RE.match(parts[0]) and _UID_VALUE_RE.match(parts[2])):
+        return None, None  # no reply, a UID range, or a malformed one: claim nothing
+    new_uid, new_uidvalidity = parts[2], parts[0]
+    _remember_uids(a, destination, [new_uid], new_uidvalidity)
+    return new_uid, new_uidvalidity
 
 
 # ── folders ────────────────────────────────────────────────────────────
@@ -1017,21 +1023,23 @@ def _remove_uid(m: imaplib.IMAP4_SSL, uid: str) -> None:
             raise RuntimeError(f"IMAP UID {command} failed: {status} {_detail(resp)}")
 
 
-def _move_uid(m: imaplib.IMAP4_SSL, uid: str, destination: str, account: str) -> tuple[str, str | None]:
-    """Move one message (folder already selected). Returns (method, new_uid)."""
+def _move_uid(m: imaplib.IMAP4_SSL, a: Account, uid: str,
+              destination: str) -> tuple[str, str | None, str | None]:
+    """Move one message (folder already selected).
+    Returns (method, new_uid, new_uidvalidity)."""
     capabilities = _capabilities(m)
     if "MOVE" in capabilities:
         status, resp = m.uid("MOVE", uid, _folder_arg(destination))
         if status != "OK":
-            _raise_copy_failure("MOVE", status, resp, destination, account)
-        return "MOVE", _copyuid(m)
+            _raise_copy_failure("MOVE", status, resp, destination, a.name)
+        return ("MOVE", *_copyuid(m, a, destination))
     _require_uidplus(capabilities)
     status, resp = m.uid("COPY", uid, _folder_arg(destination))
     if status != "OK":
-        _raise_copy_failure("COPY", status, resp, destination, account)
-    new_uid = _copyuid(m)
+        _raise_copy_failure("COPY", status, resp, destination, a.name)
+    new_uid, new_uidvalidity = _copyuid(m, a, destination)
     _remove_uid(m, uid)
-    return "COPY+EXPUNGE", new_uid
+    return "COPY+EXPUNGE", new_uid, new_uidvalidity
 
 
 def copy_message(a: Account, uid: str, source: str, destination: str,
@@ -1043,9 +1051,10 @@ def copy_message(a: Account, uid: str, source: str, destination: str,
         status, resp = m.uid("COPY", uid, _folder_arg(destination))
         if status != "OK":
             _raise_copy_failure("COPY", status, resp, destination, a.name)
+        new_uid, new_uidvalidity = _copyuid(m, a, destination)
         return {"ok": True, "account": a.name, "uid": uid,
                 "source_folder": source, "destination_folder": destination,
-                "new_uid": _copyuid(m)}
+                "new_uid": new_uid, "new_uidvalidity": new_uidvalidity}
 
 
 def move_message(a: Account, uid: str, source: str, destination: str,
@@ -1055,10 +1064,10 @@ def move_message(a: Account, uid: str, source: str, destination: str,
     with _session(a) as m:
         _select_for_uid(m, a, source, uid, uidvalidity)
         _require_message(m, uid, source)
-        method, new_uid = _move_uid(m, uid, destination, a.name)
+        method, new_uid, new_uidvalidity = _move_uid(m, a, uid, destination)
         return {"ok": True, "account": a.name, "uid": uid,
                 "source_folder": source, "destination_folder": destination,
-                "method": method, "new_uid": new_uid}
+                "method": method, "new_uid": new_uid, "new_uidvalidity": new_uidvalidity}
 
 
 def delete_message(a: Account, uid: str, folder: str = "INBOX",
@@ -1083,15 +1092,17 @@ def delete_message(a: Account, uid: str, folder: str = "INBOX",
                 )
             _select_for_uid(m, a, folder, uid, uidvalidity)
             _require_message(m, uid, folder)
-            _, new_uid = _move_uid(m, uid, trash, a.name)
+            _, new_uid, new_uidvalidity = _move_uid(m, a, uid, trash)
             return {"ok": True, "account": a.name, "uid": uid, "folder": folder,
-                    "permanently_deleted": False, "moved_to": trash, "new_uid": new_uid}
+                    "permanently_deleted": False, "moved_to": trash, "new_uid": new_uid,
+                    "new_uidvalidity": new_uidvalidity}
         _select_for_uid(m, a, folder, uid, uidvalidity)
         _require_message(m, uid, folder)
         _require_uidplus(_capabilities(m))
         _remove_uid(m, uid)
         return {"ok": True, "account": a.name, "uid": uid, "folder": folder,
-                "permanently_deleted": True, "moved_to": None, "new_uid": None}
+                "permanently_deleted": True, "moved_to": None, "new_uid": None,
+                "new_uidvalidity": None}
 
 
 def create_folder(a: Account, folder: str) -> dict:

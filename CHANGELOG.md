@@ -18,6 +18,10 @@ Cloudflare app after upgrading: earlier versions handed it out.
   `search_emails`, `read_email` and `get_thread` now return the folder's
   `uidvalidity`, and the 12 tools that take a UID accept it back: when the
   folder's value differs, they fail with `uidvalidity_changed` and do nothing.
+  `copy_email`, `move_email` and `delete_email` (to Trash) also return the
+  destination's `new_uidvalidity` with `new_uid`, from the server's COPYUID
+  reply (RFC 4315): a `new_uid` used after its folder was recreated deleted
+  another message.
   Without it, the server compares with the value the folder had when it
   handed out that UID. That value is kept per UID: a listing vouches only for
   the UIDs it returned, once it has succeeded, so an empty search or a page of

@@ -238,7 +238,7 @@ whether it only reads, changes your mailbox, or sends and deletes, so the client
 ### 💡 Good to know
 
 * 🔢 **Stable IDs.** Every `uid` is a real IMAP UID, safe to reuse across calls and sessions. Tools take one UID at a time; ranges like `1:*` are refused.
-* 🛑 **No acting on a recreated folder.** A folder deleted and created again reuses UIDs for other messages. Listings return the folder's `uidvalidity`; pass it back with the UID and the call fails with `uidvalidity_changed` instead of touching another message. Without it, the server compares with the value the folder had when it handed out that UID.
+* 🛑 **No acting on a recreated folder.** A folder deleted and created again reuses UIDs for other messages. Listings return the folder's `uidvalidity` (and copies and moves return the destination's `new_uidvalidity` with `new_uid`); pass it back with the UID and the call fails with `uidvalidity_changed` instead of touching another message. Without it, the server compares with the value the folder had when it handed out that UID.
 * 👀 **Reading doesn't mark as read.** `read_email` leaves the message unread; call `mark_read` for that.
 * 📎 **Attachments at a glance.** Listings include `has_attachments` and `attachment_count` without downloading anything. Logos embedded in a signature don't count; `read_email` lists them with `embedded: true`.
 

@@ -124,6 +124,7 @@ def test_move_targets_the_uid_not_the_sequence_number(server):
     r = imap_ops.move_message(_acct(), "3", "INBOX", "INBOX.Archivo")
     assert r["method"] == "MOVE"
     assert r["new_uid"] == "100"
+    assert r["new_uidvalidity"] == str(server.folders["INBOX.Archivo"].uidvalidity)
     assert server.uids("INBOX") == [7, 15]
     moved = server.get("INBOX.Archivo", 100)
     assert b"Subject: first" in moved.raw
@@ -826,3 +827,57 @@ def test_remembered_uidvalidity_is_per_mailbox(server):
     server.add("Archive", _mail("mine"), uid=1)
     # another mailbox's listing says nothing about this one
     assert imap_ops.read_email(_acct(), "1", "Archive")["subject"] == "mine"
+
+
+@pytest.mark.parametrize("supports_move", [True, False])
+@pytest.mark.parametrize("op", ["copy", "move", "trash"])
+def test_new_uid_after_destination_recreated_is_refused(monkeypatch, op, supports_move):
+    server = FakeServer(supports_move=supports_move)
+    monkeypatch.setattr(imap_ops, "_connect", lambda a: FakeIMAP(server))
+    dest = "INBOX.Trash" if op == "trash" else "Archive"
+    server.add_folder(dest, special="\\Trash" if op == "trash" else "")
+    server.add("INBOX", _mail("mine"), uid=3)
+    if op == "copy":
+        r = imap_ops.copy_message(_acct(), "3", "INBOX", dest)
+    elif op == "move":
+        r = imap_ops.move_message(_acct(), "3", "INBOX", dest)
+    else:
+        r = imap_ops.delete_message(_acct(), "3", "INBOX")
+    old = str(server.folders[dest].uidvalidity)
+    assert (r["new_uid"], r["new_uidvalidity"]) == ("1", old)
+
+    _recreate(server, dest)
+    server.add(dest, _mail("someone else's"), uid=1)  # same UID, other mail
+    with pytest.raises(UidValidityChanged):  # the new_uid handed out, no value passed
+        imap_ops.delete_message(_acct(), r["new_uid"], dest, permanent=True)
+    with pytest.raises(UidValidityChanged):  # and with the value that came with it
+        imap_ops.delete_message(_acct(), r["new_uid"], dest, permanent=True,
+                                uidvalidity=r["new_uidvalidity"])
+    assert server.uids(dest) == [1]
+    assert b"someone else's" in server.get(dest, 1).raw
+
+
+def test_new_uid_is_usable_in_its_destination(server):
+    _seed(server)
+    server.add_folder("Archive")
+    r = imap_ops.move_message(_acct(), "3", "INBOX", "Archive")
+    imap_ops.mark_read(_acct(), r["new_uid"], "Archive")
+    imap_ops.star(_acct(), r["new_uid"], "Archive", uidvalidity=r["new_uidvalidity"])
+    assert server.get("Archive", int(r["new_uid"])).flags == {"\\Seen", "\\Flagged"}
+
+
+@pytest.mark.parametrize("reply", [None, b"", b"12 3", b"12 3 4:5", b"0 3 4", b"abc 3 4"])
+def test_unusable_copyuid_claims_nothing(server, monkeypatch, reply):
+    _seed(server)
+    server.add_folder("Archive")
+    real = FakeIMAP._copy_into
+
+    def odd(self, msgs, dest_name):
+        out = real(self, msgs, dest_name)
+        self._untagged["COPYUID"] = [reply]
+        return out
+
+    monkeypatch.setattr(FakeIMAP, "_copy_into", odd)
+    r = imap_ops.copy_message(_acct(), "3", "INBOX", "Archive")
+    assert (r["new_uid"], r["new_uidvalidity"]) == (None, None)
+    assert not any(k[2] == "Archive" for k in imap_ops._uidvalidity_seen)

@@ -757,7 +757,8 @@ async def move_email(
 ) -> MoveResult:
     """Move a message between folders (native MOVE; otherwise COPY + UID EXPUNGE, which needs UIDPLUS).
 
-    The message gets a new UID in the destination (`new_uid` when known).
+    The message gets a new UID in the destination (`new_uid` when known), valid
+    with the destination's `new_uidvalidity`.
     """
     a = _begin("read", account)
     return MoveResult(**await _io(imap_ops.move_message, a, uid, source_folder, destination_folder,

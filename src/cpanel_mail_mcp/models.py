@@ -206,6 +206,11 @@ class MoveResult(BaseModel):
     new_uid: str | None = Field(
         default=None, description="UID in the destination folder, when the server reports it."
     )
+    new_uidvalidity: str | None = Field(
+        default=None,
+        description="The destination folder's `uidvalidity` for `new_uid`: pass it as "
+                    "`uidvalidity` with that UID.",
+    )
     method: str | None = None
 
 
@@ -218,7 +223,14 @@ class DeleteResult(BaseModel):
         description="True if hard-deleted (Expunge). False if only moved to Trash."
     )
     moved_to: str | None = None
-    new_uid: str | None = None
+    new_uid: str | None = Field(
+        default=None, description="UID in the Trash folder, when the server reports it."
+    )
+    new_uidvalidity: str | None = Field(
+        default=None,
+        description="The Trash folder's `uidvalidity` for `new_uid`: pass it as "
+                    "`uidvalidity` with that UID.",
+    )
 
 
 class FolderMutationResult(BaseModel):
