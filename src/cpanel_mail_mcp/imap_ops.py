@@ -563,23 +563,28 @@ def _fetch_flags(m: imaplib.IMAP4_SSL, uid: str, folder: str) -> list[str]:
     return p["flags"]
 
 
-def _copyuid(m: imaplib.IMAP4_SSL, uid: str) -> tuple[str | None, str | None]:
-    """(new UID, destination UIDVALIDITY) for `uid`, from a `[COPYUID v src dst]`
-    response code (RFC 4315), or (None, None). Only reads the reply: the caller
-    records the new UID (`_remember_uids`) once the whole operation is done."""
+def _copyuid(m: imaplib.IMAP4_SSL, uid: str) -> tuple[str | None, str | None, str | None]:
+    """Read the `[COPYUID v src dst]` response code (RFC 4315) of copying `uid`.
+
+    Returns (new UID, destination UIDVALIDITY, other). The first two are set
+    only for a well-formed reply about `uid`. `other` is the source the reply
+    names when that is not `uid`: a reply that contradicts the copy. No reply
+    at all is allowed (a destination without persistent UIDs answers
+    UIDNOTSTICKY instead) and, like a malformed one, gives (None, None, None).
+    Only reads: the caller records the new UID once the operation is done."""
     try:
         _, d = m.response("COPYUID")
     except Exception:
-        return None, None
+        return None, None, None
     v = d[-1] if d else None
     if isinstance(v, bytes):
         v = v.decode(errors="replace")
     parts = (v or "").split()
-    if (len(parts) != 3 or parts[1] != uid
-            or not (_UID_VALUE_RE.match(parts[0]) and _UID_VALUE_RE.match(parts[2]))):
-        # no reply, another message, a UID range or a malformed one: claim nothing
-        return None, None
-    return parts[2], parts[0]
+    if len(parts) >= 2 and parts[1] != uid:
+        return None, None, parts[1]  # another message, or a set of them
+    if len(parts) != 3 or not (_UID_VALUE_RE.match(parts[0]) and _UID_VALUE_RE.match(parts[2])):
+        return None, None, None  # no reply or a malformed one: claim nothing
+    return parts[2], parts[0], None
 
 
 # ── folders ────────────────────────────────────────────────────────────
@@ -1033,14 +1038,25 @@ def _move_uid(m: imaplib.IMAP4_SSL, a: Account, uid: str,
         status, resp = m.uid("MOVE", uid, _folder_arg(destination))
         if status != "OK":
             _raise_copy_failure("MOVE", status, resp, destination, a.name)
-        new_uid, new_uidvalidity = _copyuid(m, uid)
+        new_uid, new_uidvalidity, _ = _copyuid(m, uid)  # done: nothing left to stop
     else:
         method = "COPY+EXPUNGE"
         _require_uidplus(capabilities)
         status, resp = m.uid("COPY", uid, _folder_arg(destination))
         if status != "OK":
             _raise_copy_failure("COPY", status, resp, destination, a.name)
-        new_uid, new_uidvalidity = _copyuid(m, uid)
+        new_uid, new_uidvalidity, other = _copyuid(m, uid)
+        if other is not None:
+            # The server says it copied something else: removing the original
+            # could lose the only copy of this message.
+            raise ToolError(
+                f"the server answered the copy of uid {uid} to {destination!r} with a "
+                f"COPYUID for uid {other}; the original was kept, so the message may "
+                f"now be in both folders",
+                hint=f"Check {destination!r} before retrying, and delete the original "
+                     "only once its copy is there.",
+                code="copyuid_mismatch",
+            )
         _remove_uid(m, uid)
     # Only now, with the move complete, is the new UID handed out: a move that
     # fails half-way must not vouch for it over an older UID of that number.
@@ -1058,7 +1074,7 @@ def copy_message(a: Account, uid: str, source: str, destination: str,
         status, resp = m.uid("COPY", uid, _folder_arg(destination))
         if status != "OK":
             _raise_copy_failure("COPY", status, resp, destination, a.name)
-        new_uid, new_uidvalidity = _copyuid(m, uid)
+        new_uid, new_uidvalidity, _ = _copyuid(m, uid)  # the original stays either way
         if new_uid:
             _remember_uids(a, destination, [new_uid], new_uidvalidity)
         return {"ok": True, "account": a.name, "uid": uid,

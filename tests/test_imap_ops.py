@@ -871,14 +871,7 @@ def test_new_uid_is_usable_in_its_destination(server):
 def test_unusable_copyuid_claims_nothing(server, monkeypatch, reply):
     _seed(server)
     server.add_folder("Archive")
-    real = FakeIMAP._copy_into
-
-    def odd(self, msgs, dest_name):
-        out = real(self, msgs, dest_name)
-        self._untagged["COPYUID"] = [reply]
-        return out
-
-    monkeypatch.setattr(FakeIMAP, "_copy_into", odd)
+    _copyuid_reply(monkeypatch, reply)
     r = imap_ops.copy_message(_acct(), "3", "INBOX", "Archive")
     assert (r["new_uid"], r["new_uidvalidity"]) == (None, None)
     assert not any(k[2] == "Archive" for k in imap_ops._uidvalidity_seen)
@@ -912,3 +905,56 @@ def test_move_that_fails_half_way_does_not_vouch_for_its_new_uid(monkeypatch, op
     with pytest.raises(UidValidityChanged):  # the old UID 1, no value passed
         imap_ops.delete_message(_acct(), "1", dest, permanent=True)
     assert server.uids(dest) == [1] and server.uids("INBOX") == [3]
+
+
+def _copyuid_reply(monkeypatch, reply):
+    """Make the fake server answer every COPY/MOVE with this COPYUID data."""
+    real = FakeIMAP._copy_into
+
+    def odd(self, msgs, dest_name):
+        out = real(self, msgs, dest_name)
+        self._untagged["COPYUID"] = [reply]
+        return out
+
+    monkeypatch.setattr(FakeIMAP, "_copy_into", odd)
+
+
+@pytest.mark.parametrize("op", ["move", "trash"])
+@pytest.mark.parametrize("reply", [b"12 4 1", b"12 3:4 1"])
+def test_copy_expunge_keeps_the_original_when_copyuid_names_another_message(
+        monkeypatch, op, reply):
+    server = FakeServer(supports_move=False)
+    monkeypatch.setattr(imap_ops, "_connect", lambda a: FakeIMAP(server))
+    dest = "INBOX.Trash" if op == "trash" else "Archive"
+    server.add_folder(dest, special="\\Trash" if op == "trash" else "")
+    server.add("INBOX", _mail("mine"), uid=3)
+    _copyuid_reply(monkeypatch, reply)
+    with pytest.raises(ToolError) as ei:
+        if op == "move":
+            imap_ops.move_message(_acct(), "3", "INBOX", dest)
+        else:
+            imap_ops.delete_message(_acct(), "3", "INBOX")
+    assert ei.value.code == "copyuid_mismatch"
+    assert server.uids("INBOX") == [3] and server.get("INBOX", 3).flags == set()
+    assert not any(k[2] == dest for k in imap_ops._uidvalidity_seen)
+
+
+@pytest.mark.parametrize("reply", [None, b"", b"12 3", b"abc 3 4", b"12 3 4:5"])
+def test_copy_expunge_goes_on_without_a_usable_copyuid(monkeypatch, reply):
+    server = FakeServer(supports_move=False)
+    monkeypatch.setattr(imap_ops, "_connect", lambda a: FakeIMAP(server))
+    server.add_folder("Archive")
+    server.add("INBOX", _mail("mine"), uid=3)
+    _copyuid_reply(monkeypatch, reply)
+    r = imap_ops.move_message(_acct(), "3", "INBOX", "Archive")
+    assert (r["method"], r["new_uid"], r["new_uidvalidity"]) == ("COPY+EXPUNGE", None, None)
+    assert server.uids("INBOX") == [] and server.uids("Archive") == [1]
+
+
+def test_native_move_with_a_contradicting_copyuid_claims_nothing(server, monkeypatch):
+    _seed(server)
+    server.add_folder("Archive")
+    _copyuid_reply(monkeypatch, b"12 4 1")
+    r = imap_ops.move_message(_acct(), "3", "INBOX", "Archive")  # the server already moved it
+    assert (r["method"], r["new_uid"], r["new_uidvalidity"]) == ("MOVE", None, None)
+    assert not any(k[2] == "Archive" for k in imap_ops._uidvalidity_seen)

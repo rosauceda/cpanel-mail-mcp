@@ -23,6 +23,9 @@ Cloudflare app after upgrading: earlier versions handed it out.
   reply (RFC 4315): a `new_uid` used after its folder was recreated deleted
   another message. The new UID is recorded only once the copy or move has
   completed, and only when the reply names the message that was asked for.
+  When a move done as COPY and EXPUNGE gets a COPYUID that names another
+  message, it stops with `copyuid_mismatch` and keeps the original instead of
+  removing it.
   Without it, the server compares with the value the folder had when it
   handed out that UID. That value is kept per UID: a listing vouches only for
   the UIDs it returned, once it has succeeded, so an empty search or a page of
