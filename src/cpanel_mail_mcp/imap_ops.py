@@ -563,10 +563,10 @@ def _fetch_flags(m: imaplib.IMAP4_SSL, uid: str, folder: str) -> list[str]:
     return p["flags"]
 
 
-def _copyuid(m: imaplib.IMAP4_SSL, a: Account, destination: str) -> tuple[str | None, str | None]:
-    """(new UID, destination UIDVALIDITY) from a `[COPYUID v src dst]` response
-    code (RFC 4315), or (None, None). The new UID is handed out with the value,
-    so later calls on it without `uidvalidity` are held to that folder too."""
+def _copyuid(m: imaplib.IMAP4_SSL, uid: str) -> tuple[str | None, str | None]:
+    """(new UID, destination UIDVALIDITY) for `uid`, from a `[COPYUID v src dst]`
+    response code (RFC 4315), or (None, None). Only reads the reply: the caller
+    records the new UID (`_remember_uids`) once the whole operation is done."""
     try:
         _, d = m.response("COPYUID")
     except Exception:
@@ -575,11 +575,11 @@ def _copyuid(m: imaplib.IMAP4_SSL, a: Account, destination: str) -> tuple[str | 
     if isinstance(v, bytes):
         v = v.decode(errors="replace")
     parts = (v or "").split()
-    if len(parts) != 3 or not (_UID_VALUE_RE.match(parts[0]) and _UID_VALUE_RE.match(parts[2])):
-        return None, None  # no reply, a UID range, or a malformed one: claim nothing
-    new_uid, new_uidvalidity = parts[2], parts[0]
-    _remember_uids(a, destination, [new_uid], new_uidvalidity)
-    return new_uid, new_uidvalidity
+    if (len(parts) != 3 or parts[1] != uid
+            or not (_UID_VALUE_RE.match(parts[0]) and _UID_VALUE_RE.match(parts[2]))):
+        # no reply, another message, a UID range or a malformed one: claim nothing
+        return None, None
+    return parts[2], parts[0]
 
 
 # ── folders ────────────────────────────────────────────────────────────
@@ -1029,17 +1029,24 @@ def _move_uid(m: imaplib.IMAP4_SSL, a: Account, uid: str,
     Returns (method, new_uid, new_uidvalidity)."""
     capabilities = _capabilities(m)
     if "MOVE" in capabilities:
+        method = "MOVE"
         status, resp = m.uid("MOVE", uid, _folder_arg(destination))
         if status != "OK":
             _raise_copy_failure("MOVE", status, resp, destination, a.name)
-        return ("MOVE", *_copyuid(m, a, destination))
-    _require_uidplus(capabilities)
-    status, resp = m.uid("COPY", uid, _folder_arg(destination))
-    if status != "OK":
-        _raise_copy_failure("COPY", status, resp, destination, a.name)
-    new_uid, new_uidvalidity = _copyuid(m, a, destination)
-    _remove_uid(m, uid)
-    return "COPY+EXPUNGE", new_uid, new_uidvalidity
+        new_uid, new_uidvalidity = _copyuid(m, uid)
+    else:
+        method = "COPY+EXPUNGE"
+        _require_uidplus(capabilities)
+        status, resp = m.uid("COPY", uid, _folder_arg(destination))
+        if status != "OK":
+            _raise_copy_failure("COPY", status, resp, destination, a.name)
+        new_uid, new_uidvalidity = _copyuid(m, uid)
+        _remove_uid(m, uid)
+    # Only now, with the move complete, is the new UID handed out: a move that
+    # fails half-way must not vouch for it over an older UID of that number.
+    if new_uid:
+        _remember_uids(a, destination, [new_uid], new_uidvalidity)
+    return method, new_uid, new_uidvalidity
 
 
 def copy_message(a: Account, uid: str, source: str, destination: str,
@@ -1051,7 +1058,9 @@ def copy_message(a: Account, uid: str, source: str, destination: str,
         status, resp = m.uid("COPY", uid, _folder_arg(destination))
         if status != "OK":
             _raise_copy_failure("COPY", status, resp, destination, a.name)
-        new_uid, new_uidvalidity = _copyuid(m, a, destination)
+        new_uid, new_uidvalidity = _copyuid(m, uid)
+        if new_uid:
+            _remember_uids(a, destination, [new_uid], new_uidvalidity)
         return {"ok": True, "account": a.name, "uid": uid,
                 "source_folder": source, "destination_folder": destination,
                 "new_uid": new_uid, "new_uidvalidity": new_uidvalidity}

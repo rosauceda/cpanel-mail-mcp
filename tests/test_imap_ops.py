@@ -866,7 +866,8 @@ def test_new_uid_is_usable_in_its_destination(server):
     assert server.get("Archive", int(r["new_uid"])).flags == {"\\Seen", "\\Flagged"}
 
 
-@pytest.mark.parametrize("reply", [None, b"", b"12 3", b"12 3 4:5", b"0 3 4", b"abc 3 4"])
+@pytest.mark.parametrize("reply", [None, b"", b"12 3", b"12 3 4:5", b"0 3 4", b"abc 3 4",
+                                   b"12 4 1", b"12 3:4 1"])  # last two: not uid 3's reply
 def test_unusable_copyuid_claims_nothing(server, monkeypatch, reply):
     _seed(server)
     server.add_folder("Archive")
@@ -881,3 +882,33 @@ def test_unusable_copyuid_claims_nothing(server, monkeypatch, reply):
     r = imap_ops.copy_message(_acct(), "3", "INBOX", "Archive")
     assert (r["new_uid"], r["new_uidvalidity"]) == (None, None)
     assert not any(k[2] == "Archive" for k in imap_ops._uidvalidity_seen)
+
+
+@pytest.mark.parametrize("op", ["move", "trash"])
+def test_move_that_fails_half_way_does_not_vouch_for_its_new_uid(monkeypatch, op):
+    server = FakeServer(supports_move=False)  # COPY, then remove the original
+    monkeypatch.setattr(imap_ops, "_connect", lambda a: FakeIMAP(server))
+    dest = "INBOX.Trash" if op == "trash" else "Archive"
+    server.add_folder(dest, special="\\Trash" if op == "trash" else "")
+    server.add(dest, _mail("old"), uid=1)
+    imap_ops.list_recent(_acct(), dest)  # UID 1 handed out with the old folder
+    _recreate(server, dest)
+    server.add("INBOX", _mail("mine"), uid=3)
+
+    remove = imap_ops._remove_uid
+
+    def lost(m, uid):
+        raise imaplib.IMAP4.abort("connection lost")
+
+    monkeypatch.setattr(imap_ops, "_remove_uid", lost)
+    with pytest.raises(imaplib.IMAP4.abort):
+        if op == "move":
+            imap_ops.move_message(_acct(), "3", "INBOX", dest)
+        else:
+            imap_ops.delete_message(_acct(), "3", "INBOX")
+    assert server.uids(dest) == [1]  # the copy landed on the old number
+    monkeypatch.setattr(imap_ops, "_remove_uid", remove)
+
+    with pytest.raises(UidValidityChanged):  # the old UID 1, no value passed
+        imap_ops.delete_message(_acct(), "1", dest, permanent=True)
+    assert server.uids(dest) == [1] and server.uids("INBOX") == [3]
